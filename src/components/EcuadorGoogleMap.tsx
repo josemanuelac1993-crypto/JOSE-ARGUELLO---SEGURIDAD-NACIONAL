@@ -4,7 +4,9 @@ import {
   Map,
   AdvancedMarker,
   InfoWindow,
-  useMap
+  useMap,
+  useApiLoadingStatus,
+  APILoadingStatus,
 } from '@vis.gl/react-google-maps';
 import { ProvinceData, TacticalCategory, TacticalIncident } from '../types/crime';
 import { EcuadorVectorMap } from './EcuadorVectorMap';
@@ -22,6 +24,9 @@ import {
   AlertCircle,
   Car,
   FileText,
+  AlertTriangle,
+  RefreshCw,
+  Loader2,
 } from 'lucide-react';
 
 interface Props {
@@ -105,6 +110,71 @@ const TACTICAL_CATEGORY_META: Record<
   },
 };
 
+function describeMapsFailure(code: string | null): { title: string; detail: string } {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'este dominio';
+  switch (code) {
+    case 'MISSING_API_KEY':
+      return {
+        title: 'Falta configurar VITE_GOOGLE_MAPS_API_KEY en el despliegue',
+        detail:
+          'Agrega VITE_GOOGLE_MAPS_API_KEY en Vercel → Project Settings → Environment Variables y vuelve a ejecutar un Redeploy (o asegúrate de que /api/maps-config responda con la clave).',
+      };
+    case 'RefererNotAllowedMapError':
+      return {
+        title: 'Dominio no autorizado en Google Cloud (RefererNotAllowedMapError)',
+        detail: `Tu API Key de Google Maps restringe el acceso y no incluye "${origin}/*". Agrégalo en Google Cloud Console → APIs & Services → Credentials → HTTP referrers.`,
+      };
+    case 'InvalidKeyMapError':
+    case 'ExpiredKeyMapError':
+    case 'DeletedApiProjectMapError':
+      return {
+        title: `Clave de Google Maps inválida o expirada (${code})`,
+        detail:
+          'Verifica en Vercel que VITE_GOOGLE_MAPS_API_KEY contenga una API Key activa de Google Cloud (sin espacios extras ni comillas).',
+      };
+    case 'ApiNotActivatedMapError':
+      return {
+        title: 'Maps JavaScript API no está habilitada (ApiNotActivatedMapError)',
+        detail:
+          'Activa "Maps JavaScript API" en tu proyecto de Google Cloud Console → APIs & Services → Library.',
+      };
+    case 'BillingNotEnabledMapError':
+      return {
+        title: 'Facturación no habilitada en Google Cloud (BillingNotEnabledMapError)',
+        detail:
+          'Vincula una cuenta de facturación activa al proyecto de Google Cloud donde creaste la API Key para habilitar los mapas en producción.',
+      };
+    case 'OverQuotaMapError':
+    case 'QuotaExceededError':
+      return {
+        title: 'Límite de cuota de Google Maps alcanzado',
+        detail:
+          'La cuota diaria de la clave actual se agotó. Usa una API Key de tu propio proyecto de Google Cloud en producción.',
+      };
+    default:
+      return {
+        title: 'No se pudo inicializar Google Maps en este navegador',
+        detail:
+          'Revisa la consola del navegador (F12) y verifica que VITE_GOOGLE_MAPS_API_KEY sea válida y autorice el dominio actual. Mientras tanto, el mapa vectorial de respaldo sigue operativo.',
+      };
+  }
+}
+
+// Monitor @vis.gl/react-google-maps loading lifecycle inside APIProvider
+const ApiStatusWatcher: React.FC<{ onFailure: (code: string) => void }> = ({ onFailure }) => {
+  const status = useApiLoadingStatus();
+
+  useEffect(() => {
+    if (status === APILoadingStatus.AUTH_FAILURE) {
+      onFailure('AuthFailureMapError');
+    } else if (status === APILoadingStatus.FAILED) {
+      onFailure('ScriptLoadFailed');
+    }
+  }, [status, onFailure]);
+
+  return null;
+};
+
 // Component to handle map camera center controls and coordinate bounds fitting
 const MapController: React.FC<{
   selectedProvince?: string;
@@ -140,8 +210,10 @@ const MapController: React.FC<{
 
   useEffect(() => {
     if (!map || !focusedIncident) return;
-    map.panTo({ lat: focusedIncident.lat, lng: focusedIncident.lng });
-    map.setZoom(14);
+    if (Number.isFinite(focusedIncident.lat) && Number.isFinite(focusedIncident.lng)) {
+      map.panTo({ lat: focusedIncident.lat, lng: focusedIncident.lng });
+      map.setZoom(14);
+    }
   }, [map, focusedIncident]);
 
   useEffect(() => {
@@ -155,7 +227,9 @@ const MapController: React.FC<{
       } else {
         const bounds = new gMaps.LatLngBounds();
         tacticalIncidents.slice(0, 350).forEach((inc) => {
-          bounds.extend({ lat: inc.lat, lng: inc.lng });
+          if (Number.isFinite(inc.lat) && Number.isFinite(inc.lng)) {
+            bounds.extend({ lat: inc.lat, lng: inc.lng });
+          }
         });
         map.fitBounds(bounds, 60);
       }
@@ -190,11 +264,54 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
   showProvincesLayer = true,
   showTacticalLayer = true,
 }) => {
+  const buildTimeKey = (apiKey || '').trim();
+  const [resolvedApiKey, setResolvedApiKey] = useState<string>(buildTimeKey);
+  const [checkingRuntimeKey, setCheckingRuntimeKey] = useState<boolean>(() => !buildTimeKey);
   const [activeMarkerProv, setActiveMarkerProv] = useState<ProvinceData | null>(null);
   const [activeIncident, setActiveIncident] = useState<TacticalIncident | null>(null);
   const [mapType, setMapType] = useState<'roadmap' | 'satellite' | 'hybrid' | 'terrain'>('roadmap');
-  const [mapsUnavailable, setMapsUnavailable] = useState<boolean>(() => !apiKey);
+  const [mapsUnavailable, setMapsUnavailable] = useState<boolean>(false);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [resetVersion, setResetVersion] = useState<number>(0);
+  const [retryCount, setRetryCount] = useState<number>(0);
+
+  // If Vite build-time VITE_GOOGLE_MAPS_API_KEY was empty (e.g. set in Vercel after build or named GOOGLE_MAPS_API_KEY), check runtime /api/maps-config
+  useEffect(() => {
+    if (buildTimeKey) {
+      setResolvedApiKey(buildTimeKey);
+      setCheckingRuntimeKey(false);
+      return;
+    }
+
+    let cancelled = false;
+    setCheckingRuntimeKey(true);
+    fetch('/api/maps-config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        const runtimeKey = typeof data?.apiKey === 'string' ? data.apiKey.trim() : '';
+        if (runtimeKey) {
+          setResolvedApiKey(runtimeKey);
+          setMapsUnavailable(false);
+          setErrorCode(null);
+        } else {
+          setErrorCode('MISSING_API_KEY');
+          setMapsUnavailable(true);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setErrorCode('MISSING_API_KEY');
+        setMapsUnavailable(true);
+      })
+      .finally(() => {
+        if (!cancelled) setCheckingRuntimeKey(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [buildTimeKey, retryCount]);
 
   useEffect(() => {
     if (focusedIncident) {
@@ -212,11 +329,24 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
   }, [showTacticalLayer]);
 
   useEffect(() => {
-    setMapsUnavailable(!apiKey);
-    const handleQuotaExceeded = () => setMapsUnavailable(true);
+    const handleQuotaExceeded = () => {
+      setErrorCode((prev) => prev || 'OverQuotaMapError');
+      setMapsUnavailable(true);
+    };
+    const handleMapsError = (ev: Event) => {
+      const code = (ev as CustomEvent<{ code?: string }>).detail?.code || 'AuthFailureMapError';
+      setErrorCode((prev) =>
+        prev && prev !== 'AuthFailureMapError' && code === 'AuthFailureMapError' ? prev : code
+      );
+      setMapsUnavailable(true);
+    };
     window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
-    return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
-  }, [apiKey]);
+    window.addEventListener('gmp-maps-error', handleMapsError);
+    return () => {
+      window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+      window.removeEventListener('gmp-maps-error', handleMapsError);
+    };
+  }, []);
 
   const totalDelitos = useMemo(() => {
     return provincias.reduce((acc, p) => acc + ((p as any)[selectedField] || 0), 0) || 1;
@@ -228,17 +358,53 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
 
   const visibleTactical = useMemo(() => {
     if (!showTacticalLayer) return [];
-    return tacticalIncidents.slice(0, 350);
+    return tacticalIncidents
+      .filter((inc) => Number.isFinite(inc.lat) && Number.isFinite(inc.lng))
+      .slice(0, 350);
   }, [tacticalIncidents, showTacticalLayer]);
 
-  if (mapsUnavailable) {
+  if (checkingRuntimeKey) {
     return (
-      <EcuadorVectorMap
-        provincias={provincias}
-        selectedField={selectedField}
-        selectedProvince={selectedProvince}
-        onSelectProvince={onSelectProvince}
-      />
+      <div className="bg-white border border-slate-200 rounded-xl p-10 flex items-center justify-center gap-3 text-slate-600 text-xs font-semibold shadow-xs">
+        <Loader2 className="w-5 h-5 animate-spin text-blue-700" />
+        <span>Inicializando configuración de Google Maps...</span>
+      </div>
+    );
+  }
+
+  if (mapsUnavailable || !resolvedApiKey) {
+    const diag = describeMapsFailure(errorCode || (!resolvedApiKey ? 'MISSING_API_KEY' : null));
+    return (
+      <div className="space-y-3">
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 text-xs text-amber-950 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4.5 h-4.5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-heading font-bold text-sm text-amber-950">{diag.title}</div>
+              <p className="text-amber-900/90 mt-0.5 leading-relaxed">{diag.detail}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setMapsUnavailable(false);
+              setErrorCode(null);
+              setRetryCount((c) => c + 1);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-900 hover:bg-amber-800 text-white font-bold uppercase tracking-wider text-[11px] shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Reintentar</span>
+          </button>
+        </div>
+
+        <EcuadorVectorMap
+          provincias={provincias}
+          selectedField={selectedField}
+          selectedProvince={selectedProvince}
+          onSelectProvince={onSelectProvince}
+        />
+      </div>
     );
   }
 
@@ -375,15 +541,25 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
       {/* Map Container — Cinema Mode uses extra wide + tall viewport */}
       <div className={`relative w-full transition-all duration-300 ${cinemaMode ? 'h-[600px] xl:h-[680px]' : 'h-[520px]'}`}>
         <APIProvider
-          apiKey={apiKey}
+          key={`${resolvedApiKey}_${retryCount}`}
+          apiKey={resolvedApiKey}
           language="es"
           region="EC"
           libraries={['marker']}
           onError={(err) => {
             console.error('Error al cargar Google Maps JavaScript API:', err);
+            setErrorCode((prev) => prev || 'ScriptLoadFailed');
             setMapsUnavailable(true);
           }}
         >
+          <ApiStatusWatcher
+            onFailure={(code) => {
+              setErrorCode((prev) =>
+                prev && prev !== 'AuthFailureMapError' && code === 'AuthFailureMapError' ? prev : code
+              );
+              setMapsUnavailable(true);
+            }}
+          />
           <Map
             id="ecuador-main-map"
             mapId="DEMO_MAP_ID"
@@ -395,6 +571,7 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
             gestureHandling="cooperative"
             disableDefaultUI={false}
             internalUsageAttributionIds={["gmp_mcp_codeassist_v1_aistudio"]}
+            style={{ width: '100%', height: '100%' }}
             className="w-full h-full"
           >
             <MapController

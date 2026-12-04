@@ -1220,6 +1220,19 @@ export function createApiApp(): Express {
     return res.json({ ok: true, service: 'jmac-security-api' });
   });
 
+  // Public Google Maps browser configuration fallback (useful on Vercel if env vars were updated after Vite build)
+  app.get('/api/maps-config', (_req, res) => {
+    const apiKey = (
+      process.env.VITE_GOOGLE_MAPS_API_KEY ||
+      process.env.GOOGLE_MAPS_API_KEY ||
+      ''
+    ).trim();
+    return res.json({
+      configured: apiKey.length > 0,
+      apiKey,
+    });
+  });
+
   // Write-Access Passcode Auth Routes
   app.get('/api/auth/status', (req, res) => {
     return res.json({
