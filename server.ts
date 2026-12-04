@@ -15,14 +15,20 @@ const PORT = Number(process.env.PORT) || 3000;
 app.use(express.json({ limit: '25mb' }));
 
 // Shared server-side Gemini client
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY || '',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
+function getAiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY no está configurada en el entorno del servidor.');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
     },
-  },
-});
+  });
+}
 
 // Endpoint: Extract & Structure Document (PDF, Image, Excel, CSV) with AI
 app.post(['/api/ai/extract-file', '/api/ai/extract-excel'], async (req, res) => {
@@ -102,8 +108,9 @@ Tu misión es examinar de forma exhaustiva todas las páginas, tablas y cifras d
 
     contents.push({ text: promptText });
 
+    const ai = getAiClient();
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: 'gemini-4-hydrogen',
       contents: contents,
       config: {
         systemInstruction: 'Eres el sistema oficial de estructuración y verificación de datos criminalísticos de Ecuador para la Dirección Nacional de Seguridad Ciudadana. Siempre devuelves un JSON estricto, exhaustivo y sin omitir valores numéricos reales.',
@@ -322,8 +329,9 @@ Elabora un informe de inteligencia operacional estructurado en JSON con:
 6. "strategicDirectives": 4 a 6 directivas tácticas directas para jefes de seguridad, supervisores de patrulla y escoltas.
 7. "comparativeVerdict": Conclusión sobre si la situación ha mejorado, empeorado o mutado respecto a meses anteriores.`;
 
+    const ai = getAiClient();
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
         responseMimeType: 'application/json',
@@ -491,20 +499,62 @@ Devuelve estrictamente un JSON con esta estructura exacta:
   ]
 }`;
 
+    const ai = getAiClient();
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
         responseMimeType: 'application/json',
       }
     });
 
-    const parsed = JSON.parse(response.text || '{}');
+    const parsed = JSON.parse(response.text || '{}') || {};
+    const validNum = (v: unknown, fallback: number): number =>
+      typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    const rawDecomisos = parsed && typeof parsed.decomisos === 'object' && parsed.decomisos !== null ? parsed.decomisos : {};
+    const prevDecomisos = oecoSyncCache.decomisos;
 
-    // Update server cache
+    // Update server cache safely (never let null/undefined clobber required numeric fields)
     oecoSyncCache = {
       ...oecoSyncCache,
-      ...parsed,
+      detectedYear2026Available:
+        typeof parsed.detectedYear2026Available === 'boolean'
+          ? parsed.detectedYear2026Available
+          : oecoSyncCache.detectedYear2026Available,
+      year2026Summary:
+        typeof parsed.year2026Summary === 'string' && parsed.year2026Summary.trim()
+          ? parsed.year2026Summary
+          : oecoSyncCache.year2026Summary,
+      homicidios2025: validNum(parsed.homicidios2025, oecoSyncCache.homicidios2025),
+      tasaNacional2025: validNum(parsed.tasaNacional2025, oecoSyncCache.tasaNacional2025),
+      proyeccion2026Homicidios: validNum(parsed.proyeccion2026Homicidios, oecoSyncCache.proyeccion2026Homicidios ?? 8840),
+      proyeccion2026Tasa: validNum(parsed.proyeccion2026Tasa, oecoSyncCache.proyeccion2026Tasa ?? 47.8),
+      decomisos: {
+        alcaloidesToneladas: validNum(rawDecomisos.alcaloidesToneladas, prevDecomisos.alcaloidesToneladas),
+        alcaloidesIncautaciones: validNum(rawDecomisos.alcaloidesIncautaciones, prevDecomisos.alcaloidesIncautaciones),
+        armasIncautadasTotal: validNum(rawDecomisos.armasIncautadasTotal, prevDecomisos.armasIncautadasTotal),
+        fusilesTrafico: validNum(rawDecomisos.fusilesTrafico, prevDecomisos.fusilesTrafico),
+        municionesDecomisadas: validNum(rawDecomisos.municionesDecomisadas, prevDecomisos.municionesDecomisadas),
+        embarcacionesSemiautonomas: validNum(rawDecomisos.embarcacionesSemiautonomas, prevDecomisos.embarcacionesSemiautonomas ?? 18),
+        gruposTerroristasGolpeados: validNum(rawDecomisos.gruposTerroristasGolpeados, prevDecomisos.gruposTerroristasGolpeados ?? 22),
+        periodo:
+          typeof rawDecomisos.periodo === 'string' && rawDecomisos.periodo.trim()
+            ? rawDecomisos.periodo
+            : prevDecomisos.periodo,
+        tendenciaPct: validNum(rawDecomisos.tendenciaPct, prevDecomisos.tendenciaPct ?? 18.4),
+        detallePuertos:
+          Array.isArray(rawDecomisos.detallePuertos) && rawDecomisos.detallePuertos.length > 0
+            ? rawDecomisos.detallePuertos.map((p: any) => ({
+                puerto: typeof p?.puerto === 'string' && p.puerto.trim() ? p.puerto : 'Puerto Nacional',
+                toneladas: validNum(p?.toneladas, 0),
+              }))
+            : prevDecomisos.detallePuertos,
+      },
+      newBulletinsCount: validNum(parsed.newBulletinsCount, oecoSyncCache.newBulletinsCount),
+      lastSyncAlerts:
+        Array.isArray(parsed.lastSyncAlerts) && parsed.lastSyncAlerts.length > 0
+          ? parsed.lastSyncAlerts.filter((a: unknown): a is string => typeof a === 'string' && a.trim().length > 0)
+          : oecoSyncCache.lastSyncAlerts,
       lastSyncTime: new Date().toISOString(),
       sourceStatus: 'LIVE_OK',
       sourceUrl: 'https://oeco.padf.org/datos/',
@@ -642,7 +692,9 @@ function decodeHtmlEntities(input: string): string {
 
 function cleanHtmlToText(raw: string): string {
   if (!raw) return '';
-  const withoutScripts = raw
+  // Decode entities first so escaped HTML tags inside RSS descriptions (e.g. &lt;a href=...&gt;) are stripped cleanly
+  const preDecoded = decodeHtmlEntities(raw);
+  const withoutScripts = preDecoded
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<\/(p|div|li|h1|h2|h3|h4|br)>/gi, '. ');
@@ -1640,8 +1692,9 @@ app.post('/api/news/scan-url', async (req, res) => {
 
       if (process.env.GEMINI_API_KEY) {
         try {
+          const ai = getAiClient();
           const aiResponse = await ai.models.generateContent({
-            model: 'gemini-3.8-flash',
+            model: 'gemini-4-hydrogen',
             contents: `Analiza el contenido extraído de la página web "${rawUrl}" (${hostLabel}).
 Tu objetivo ESTRICTO es extraer ÚNICAMENTE noticias correspondientes al apartado del MINISTERIO DEL INTERIOR e información sobre DELITOS en Ecuador (operativos policiales Apolo/Fénix/Libertad, aprehendidos, sicariato, asesinatos, secuestros, extorsión/vacunas, robos, narcotráfico, incautación de drogas o armas, minería ilegal, lavado de activos y grupos de delincuencia organizada).
 

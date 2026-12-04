@@ -8,7 +8,7 @@ import { OecoSyncBanner } from '../Oeco/OecoSyncBanner';
 
 Chart.register(...registerables);
 
-const OECO_CACHE_KEY = 'jmac_oeco_live_sync_v1';
+const OECO_CACHE_KEY = 'jmac_oeco_live_sync_v2';
 const AUTO_SYNC_ENABLED_KEY = 'jmac_oeco_auto_sync_enabled';
 
 export const OecoTab: React.FC = () => {

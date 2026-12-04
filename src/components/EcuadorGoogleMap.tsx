@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   APIProvider,
   Map,
@@ -6,8 +6,23 @@ import {
   InfoWindow,
   useMap
 } from '@vis.gl/react-google-maps';
-import { ProvinceData } from '../types/crime';
-import { MapPin, Navigation, Layers, ShieldAlert, AlertTriangle, Building2, Trees, Check } from 'lucide-react';
+import { ProvinceData, TacticalCategory, TacticalIncident } from '../types/crime';
+import { EcuadorVectorMap } from './EcuadorVectorMap';
+import {
+  MapPin,
+  Navigation,
+  Building2,
+  Trees,
+  Crosshair,
+  UserX,
+  ShieldAlert,
+  Siren,
+  Calendar,
+  Clock,
+  AlertCircle,
+  Car,
+  FileText,
+} from 'lucide-react';
 
 interface Props {
   provincias: ProvinceData[];
@@ -15,6 +30,12 @@ interface Props {
   selectedProvince?: string;
   onSelectProvince?: (provName: string) => void;
   apiKey?: string;
+  tacticalIncidents?: TacticalIncident[];
+  focusedIncident?: TacticalIncident | null;
+  onSelectIncident?: (incident: TacticalIncident | null) => void;
+  cinemaMode?: boolean;
+  showProvincesLayer?: boolean;
+  showTacticalLayer?: boolean;
 }
 
 // Coordinates for the 24 provinces of Ecuador
@@ -54,21 +75,104 @@ const PROVINCE_COORDINATES: Record<string, { lat: number; lng: number }> = {
   'galapagos': { lat: -0.9538, lng: -90.9656 }
 };
 
-// Component to handle map camera center controls
-const MapController: React.FC<{ selectedProvince?: string }> = ({ selectedProvince }) => {
-  const map = useMap('ecuador-main-map');
+const TACTICAL_CATEGORY_META: Record<
+  TacticalCategory,
+  { label: string; pinBg: string; border: string; badge: string }
+> = {
+  homicidio: {
+    label: 'Homicidio',
+    pinBg: 'bg-red-600 text-white',
+    border: 'border-white ring-2 ring-red-600/80',
+    badge: 'bg-red-100 text-red-800 border-red-300',
+  },
+  desaparecidos: {
+    label: 'Desaparecido',
+    pinBg: 'bg-amber-500 text-white',
+    border: 'border-white ring-2 ring-amber-500/80',
+    badge: 'bg-amber-100 text-amber-800 border-amber-300',
+  },
+  aprehendidos: {
+    label: 'Aprehendido',
+    pinBg: 'bg-blue-600 text-white',
+    border: 'border-white ring-2 ring-blue-600/80',
+    badge: 'bg-blue-100 text-blue-800 border-blue-300',
+  },
+  armas: {
+    label: 'Armas Ilícitas',
+    pinBg: 'bg-violet-600 text-white',
+    border: 'border-white ring-2 ring-violet-600/80',
+    badge: 'bg-violet-100 text-violet-800 border-violet-300',
+  },
+};
 
-  React.useEffect(() => {
+// Component to handle map camera center controls and coordinate bounds fitting
+const MapController: React.FC<{
+  selectedProvince?: string;
+  resetVersion: number;
+  tacticalIncidents: TacticalIncident[];
+  focusedIncident?: TacticalIncident | null;
+  showTacticalLayer: boolean;
+}> = ({
+  selectedProvince,
+  resetVersion,
+  tacticalIncidents,
+  focusedIncident,
+  showTacticalLayer,
+}) => {
+  const map = useMap('ecuador-main-map');
+  const prevProvinceRef = useRef<string | undefined>(selectedProvince);
+  const prevShowTacticalRef = useRef<boolean>(showTacticalLayer);
+
+  useEffect(() => {
     if (!map) return;
     if (selectedProvince && selectedProvince !== 'all') {
       const coords = PROVINCE_COORDINATES[selectedProvince.toLowerCase().trim()];
       if (coords) {
         map.panTo(coords);
         map.setZoom(9);
-        return;
+      }
+    } else if (prevProvinceRef.current && prevProvinceRef.current !== 'all') {
+      map.panTo({ lat: -1.8312, lng: -78.1834 });
+      map.setZoom(7);
+    }
+    prevProvinceRef.current = selectedProvince;
+  }, [map, selectedProvince]);
+
+  useEffect(() => {
+    if (!map || !focusedIncident) return;
+    map.panTo({ lat: focusedIncident.lat, lng: focusedIncident.lng });
+    map.setZoom(14);
+  }, [map, focusedIncident]);
+
+  useEffect(() => {
+    if (!map) return;
+    if (showTacticalLayer && tacticalIncidents.length > 0) {
+      const gMaps = (window as any).google?.maps;
+      if (!gMaps?.LatLngBounds) return;
+      if (tacticalIncidents.length === 1) {
+        map.panTo({ lat: tacticalIncidents[0].lat, lng: tacticalIncidents[0].lng });
+        map.setZoom(13);
+      } else {
+        const bounds = new gMaps.LatLngBounds();
+        tacticalIncidents.slice(0, 350).forEach((inc) => {
+          bounds.extend({ lat: inc.lat, lng: inc.lng });
+        });
+        map.fitBounds(bounds, 60);
+      }
+    } else if (prevShowTacticalRef.current && (!showTacticalLayer || tacticalIncidents.length === 0)) {
+      if (!selectedProvince || selectedProvince === 'all') {
+        map.panTo({ lat: -1.8312, lng: -78.1834 });
+        map.setZoom(7);
       }
     }
-  }, [map, selectedProvince]);
+    prevShowTacticalRef.current = showTacticalLayer;
+  }, [map, tacticalIncidents, showTacticalLayer, selectedProvince]);
+
+  useEffect(() => {
+    if (!map || resetVersion === 0) return;
+    map.panTo({ lat: -1.8312, lng: -78.1834 });
+    map.setZoom(7);
+  }, [map, resetVersion]);
 
   return null;
 };
@@ -78,10 +182,41 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
   selectedField,
   selectedProvince,
   onSelectProvince,
-  apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || ''
+  apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '',
+  tacticalIncidents = [],
+  focusedIncident = null,
+  onSelectIncident,
+  cinemaMode = true,
+  showProvincesLayer = true,
+  showTacticalLayer = true,
 }) => {
   const [activeMarkerProv, setActiveMarkerProv] = useState<ProvinceData | null>(null);
+  const [activeIncident, setActiveIncident] = useState<TacticalIncident | null>(null);
   const [mapType, setMapType] = useState<'roadmap' | 'satellite' | 'hybrid' | 'terrain'>('roadmap');
+  const [mapsUnavailable, setMapsUnavailable] = useState<boolean>(() => !apiKey);
+  const [resetVersion, setResetVersion] = useState<number>(0);
+
+  useEffect(() => {
+    if (focusedIncident) {
+      setActiveIncident(focusedIncident);
+      setActiveMarkerProv(null);
+    }
+  }, [focusedIncident]);
+
+  useEffect(() => {
+    if (!showProvincesLayer) setActiveMarkerProv(null);
+  }, [showProvincesLayer]);
+
+  useEffect(() => {
+    if (!showTacticalLayer) setActiveIncident(null);
+  }, [showTacticalLayer]);
+
+  useEffect(() => {
+    setMapsUnavailable(!apiKey);
+    const handleQuotaExceeded = () => setMapsUnavailable(true);
+    window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+  }, [apiKey]);
 
   const totalDelitos = useMemo(() => {
     return provincias.reduce((acc, p) => acc + ((p as any)[selectedField] || 0), 0) || 1;
@@ -90,6 +225,22 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
   const maxVal = useMemo(() => {
     return Math.max(...provincias.map((p) => (p as any)[selectedField] || 0), 1);
   }, [provincias, selectedField]);
+
+  const visibleTactical = useMemo(() => {
+    if (!showTacticalLayer) return [];
+    return tacticalIncidents.slice(0, 350);
+  }, [tacticalIncidents, showTacticalLayer]);
+
+  if (mapsUnavailable) {
+    return (
+      <EcuadorVectorMap
+        provincias={provincias}
+        selectedField={selectedField}
+        selectedProvince={selectedProvince}
+        onSelectProvince={onSelectProvince}
+      />
+    );
+  }
 
   // Color & intensity mapping for security level
   const getMarkerRiskStyle = (val: number, isSelected: boolean) => {
@@ -129,9 +280,19 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
     };
   };
 
+  const renderCategoryIcon = (cat: TacticalCategory) => {
+    if (cat === 'homicidio') return <Crosshair className="w-3 h-3" />;
+    if (cat === 'desaparecidos') return <UserX className="w-3 h-3" />;
+    if (cat === 'aprehendidos') return <Siren className="w-3 h-3" />;
+    return <ShieldAlert className="w-3 h-3" />;
+  };
+
   const resetCenter = () => {
     if (onSelectProvince) onSelectProvince('all');
+    if (onSelectIncident) onSelectIncident(null);
     setActiveMarkerProv(null);
+    setActiveIncident(null);
+    setResetVersion((v) => v + 1);
   };
 
   return (
@@ -143,11 +304,30 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
             <MapPin className="w-4 h-4" />
           </div>
           <div>
-            <div className="font-heading text-sm font-bold uppercase tracking-wider text-slate-900 leading-none">
-              Mapa Operacional Google Maps · Ecuador
+            <div className="font-heading text-sm font-bold uppercase tracking-wider text-slate-900 leading-none flex flex-wrap items-center gap-2">
+              <span>Mapa Operacional Google Maps · Ecuador</span>
+              {showProvincesLayer && !showTacticalLayer && (
+                <span className="text-[10px] font-mono-numbers bg-blue-100 text-blue-800 border border-blue-200 px-2 py-0.5 rounded-full">
+                  Capa Territorial (24 Provincias)
+                </span>
+              )}
+              {!showProvincesLayer && showTacticalLayer && (
+                <span className="text-[10px] font-mono-numbers bg-rose-100 text-rose-800 border border-rose-200 px-2 py-0.5 rounded-full">
+                  Capa Datos Excel ({visibleTactical.length} sucesos)
+                </span>
+              )}
+              {showProvincesLayer && showTacticalLayer && (
+                <span className="text-[10px] font-mono-numbers bg-indigo-100 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-full">
+                  Vista Combinada ({visibleTactical.length} pines + 24 Provincias)
+                </span>
+              )}
             </div>
             <div className="text-[11px] text-slate-500 mt-0.5">
-              Georreferenciación de 24 provincias · Haz clic en un marcador para auditar métricas
+              {showTacticalLayer && !showProvincesLayer
+                ? 'Mostrando exclusivamente registros georreferenciados cargados desde Excel · Haz clic en un pin para ver fecha, motivación, arma y movilización'
+                : showProvincesLayer && !showTacticalLayer
+                  ? 'Mostrando consolidado estadístico territorial por provincia · Haz clic en una provincia para inspeccionar'
+                  : 'Georreferenciación provincial y pines tácticos por coordenadas · Haz clic en un marcador para inspeccionar'}
             </div>
           </div>
         </div>
@@ -157,7 +337,7 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
           <div className="flex items-center bg-white border border-slate-200 rounded-lg p-0.5 text-xs font-semibold">
             <button
               onClick={() => setMapType('roadmap')}
-              className={`px-2.5 py-1 rounded text-[11px] font-heading uppercase tracking-wider transition-colors ${
+              className={`px-2.5 py-1 rounded text-[11px] font-heading uppercase tracking-wider transition-colors cursor-pointer ${
                 mapType === 'roadmap' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -165,7 +345,7 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
             </button>
             <button
               onClick={() => setMapType('terrain')}
-              className={`px-2.5 py-1 rounded text-[11px] font-heading uppercase tracking-wider transition-colors ${
+              className={`px-2.5 py-1 rounded text-[11px] font-heading uppercase tracking-wider transition-colors cursor-pointer ${
                 mapType === 'terrain' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -173,7 +353,7 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
             </button>
             <button
               onClick={() => setMapType('hybrid')}
-              className={`px-2.5 py-1 rounded text-[11px] font-heading uppercase tracking-wider transition-colors ${
+              className={`px-2.5 py-1 rounded text-[11px] font-heading uppercase tracking-wider transition-colors cursor-pointer ${
                 mapType === 'hybrid' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -183,7 +363,7 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
 
           <button
             onClick={resetCenter}
-            className="flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 transition-colors shadow-2xs"
+            className="flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 transition-colors shadow-2xs cursor-pointer"
             title="Centrar mapa en Ecuador"
           >
             <Navigation className="w-3.5 h-3.5 text-blue-600" />
@@ -192,52 +372,95 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Map Container */}
-      <div className="relative w-full h-[520px]">
-        <APIProvider apiKey={apiKey}>
+      {/* Map Container — Cinema Mode uses extra wide + tall viewport */}
+      <div className={`relative w-full transition-all duration-300 ${cinemaMode ? 'h-[600px] xl:h-[680px]' : 'h-[520px]'}`}>
+        <APIProvider
+          apiKey={apiKey}
+          language="es"
+          region="EC"
+          libraries={['marker']}
+          onError={(err) => {
+            console.error('Error al cargar Google Maps JavaScript API:', err);
+            setMapsUnavailable(true);
+          }}
+        >
           <Map
             id="ecuador-main-map"
             mapId="DEMO_MAP_ID"
             defaultCenter={{ lat: -1.8312, lng: -78.1834 }}
             defaultZoom={7}
             minZoom={5}
-            maxZoom={14}
+            maxZoom={18}
             mapTypeId={mapType}
             gestureHandling="cooperative"
             disableDefaultUI={false}
             internalUsageAttributionIds={["gmp_mcp_codeassist_v1_aistudio"]}
             className="w-full h-full"
           >
-            <MapController selectedProvince={selectedProvince} />
+            <MapController
+              selectedProvince={selectedProvince}
+              resetVersion={resetVersion}
+              tacticalIncidents={visibleTactical}
+              focusedIncident={focusedIncident}
+              showTacticalLayer={showTacticalLayer}
+            />
 
-            {/* Markers for all 24 Provinces */}
-            {provincias.map((prov) => {
-              const coords = PROVINCE_COORDINATES[prov.name.toLowerCase().trim()];
-              if (!coords) return null;
+            {/* Provincial Statistical Markers */}
+            {showProvincesLayer &&
+              provincias.map((prov) => {
+                const coords = PROVINCE_COORDINATES[prov.name.toLowerCase().trim()];
+                if (!coords) return null;
 
-              const val = (prov as any)[selectedField] || 0;
-              const isSelected = selectedProvince?.toLowerCase() === prov.name.toLowerCase();
-              const style = getMarkerRiskStyle(val, isSelected);
+                const val = (prov as any)[selectedField] || 0;
+                const isSelected = selectedProvince?.toLowerCase() === prov.name.toLowerCase();
+                const style = getMarkerRiskStyle(val, isSelected);
 
+                return (
+                  <AdvancedMarker
+                    key={prov.name}
+                    position={coords}
+                    title={`${prov.name}: ${val.toLocaleString()}`}
+                    onClick={() => {
+                      setActiveIncident(null);
+                      setActiveMarkerProv(prov);
+                      if (onSelectProvince) {
+                        onSelectProvince(isSelected ? 'all' : prov.name);
+                      }
+                    }}
+                  >
+                    <div
+                      className={`cursor-pointer rounded-full flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold transition-all transform hover:scale-110 active:scale-95 ${style.bg}`}
+                    >
+                      <span className="font-heading text-xs uppercase tracking-tight">{prov.name}</span>
+                      <span className="font-mono-numbers text-[11px] px-1.5 py-0.2 rounded-full bg-black/25">
+                        {val.toLocaleString()}
+                      </span>
+                    </div>
+                  </AdvancedMarker>
+                );
+              })}
+
+            {/* Georeferenced Tactical Incident Coordinate Pins */}
+            {visibleTactical.map((inc) => {
+              const meta = TACTICAL_CATEGORY_META[inc.category] || TACTICAL_CATEGORY_META.homicidio;
+              const isFocused = activeIncident?.id === inc.id;
               return (
                 <AdvancedMarker
-                  key={prov.name}
-                  position={coords}
-                  title={`${prov.name}: ${val.toLocaleString()}`}
+                  key={inc.id}
+                  position={{ lat: inc.lat, lng: inc.lng }}
+                  title={`${meta.label}: ${inc.title}`}
                   onClick={() => {
-                    setActiveMarkerProv(prov);
-                    if (onSelectProvince) {
-                      onSelectProvince(isSelected ? 'all' : prov.name);
-                    }
+                    setActiveMarkerProv(null);
+                    setActiveIncident(inc);
+                    if (onSelectIncident) onSelectIncident(inc);
                   }}
                 >
                   <div
-                    className={`cursor-pointer rounded-full flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold transition-all transform hover:scale-110 active:scale-95 ${style.bg}`}
+                    className={`cursor-pointer w-7 h-7 rounded-full flex items-center justify-center shadow-lg transition-transform hover:scale-125 ${meta.pinBg} ${meta.border} ${
+                      isFocused ? 'scale-125 ring-4 ring-slate-900' : ''
+                    }`}
                   >
-                    <span className="font-heading text-xs uppercase tracking-tight">{prov.name}</span>
-                    <span className="font-mono-numbers text-[11px] px-1.5 py-0.2 rounded-full bg-black/25">
-                      {val.toLocaleString()}
-                    </span>
+                    {renderCategoryIcon(inc.category)}
                   </div>
                 </AdvancedMarker>
               );
@@ -311,20 +534,156 @@ export const EcuadorGoogleMap: React.FC<Props> = ({
                 </div>
               </InfoWindow>
             )}
+
+            {/* InfoWindow for Clicked Georeferenced Tactical Incident */}
+            {activeIncident && (
+              <InfoWindow
+                position={{ lat: activeIncident.lat, lng: activeIncident.lng }}
+                onCloseClick={() => {
+                  setActiveIncident(null);
+                  if (onSelectIncident) onSelectIncident(null);
+                }}
+                pixelOffset={[0, -28]}
+              >
+                <div className="p-2 max-w-[310px] min-w-[250px] text-slate-800 font-body space-y-2">
+                  {/* Category Badge & Coordinates */}
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
+                    <span
+                      className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
+                        (TACTICAL_CATEGORY_META[activeIncident.category] || TACTICAL_CATEGORY_META.homicidio).badge
+                      }`}
+                    >
+                      {(TACTICAL_CATEGORY_META[activeIncident.category] || TACTICAL_CATEGORY_META.homicidio).label}
+                    </span>
+                    <span className="text-[10px] font-mono-numbers text-slate-500">
+                      {activeIncident.lat.toFixed(5)}, {activeIncident.lng.toFixed(5)}
+                    </span>
+                  </div>
+
+                  {/* Event Title & Modus Operandi */}
+                  <div>
+                    <h4 className="font-heading text-sm font-bold text-slate-900 leading-snug">
+                      {activeIncident.title}
+                    </h4>
+                    {activeIncident.modusOperandi &&
+                      activeIncident.modusOperandi.trim().toLowerCase() !== activeIncident.title.trim().toLowerCase() && (
+                        <div className="text-[11px] font-semibold text-slate-600 mt-0.5">
+                          Modalidad: {activeIncident.modusOperandi}
+                        </div>
+                      )}
+                  </div>
+
+                  {/* Date & Time Highlight */}
+                  <div className="flex flex-wrap items-center gap-2 bg-slate-900 text-white rounded-md px-2.5 py-1.5 text-[11px] font-mono-numbers">
+                    <span className="inline-flex items-center gap-1 font-bold">
+                      <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                      <span>
+                        {activeIncident.date ||
+                          `${activeIncident.month ? activeIncident.month + ' ' : ''}${activeIncident.year}` ||
+                          'Fecha no registrada'}
+                      </span>
+                    </span>
+                    {activeIncident.time && (
+                      <span className="inline-flex items-center gap-1 text-slate-300 border-l border-slate-700 pl-2">
+                        <Clock className="w-3 h-3 text-sky-400" />
+                        <span>{activeIncident.time}</span>
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Location */}
+                  <div className="text-[11px] text-slate-700 leading-snug">
+                    <div>
+                      <strong className="text-slate-900">{activeIncident.province}</strong>
+                      {activeIncident.canton ? ` · ${activeIncident.canton}` : ''}
+                    </div>
+                    {activeIncident.sector && (
+                      <div className="text-slate-500 mt-0.5">Sector: {activeIncident.sector}</div>
+                    )}
+                  </div>
+
+                  {/* Tactical Fields Grid: Motivación, Arma / Objeto, Movilización */}
+                  <div className="grid grid-cols-1 gap-1.5 text-[11px] bg-slate-50 border border-slate-200/80 rounded-lg p-2">
+                    <div className="flex items-start gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block leading-none">
+                          Motivación
+                        </span>
+                        <span className="font-semibold text-slate-800">
+                          {activeIncident.motivation || 'Por determinar'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-1.5 pt-1 border-t border-slate-200/70">
+                      <ShieldAlert className="w-3.5 h-3.5 text-violet-600 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block leading-none">
+                          Tipo de Arma / Objeto
+                        </span>
+                        <span className="font-semibold text-slate-800">
+                          {activeIncident.weapon || 'No especificado'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-1.5 pt-1 border-t border-slate-200/70">
+                      <Car className="w-3.5 h-3.5 text-blue-600 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block leading-none">
+                          Movilización
+                        </span>
+                        <span className="font-semibold text-slate-800">
+                          {activeIncident.mobilization || 'No especificada'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Additional Detail */}
+                  {activeIncident.detail &&
+                    activeIncident.detail !== 'Registro georreferenciado' && (
+                      <div className="flex items-start gap-1.5 text-[11px] text-slate-700 bg-amber-50/70 border border-amber-200/80 rounded p-1.5 leading-relaxed">
+                        <FileText className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                        <span>{activeIncident.detail}</span>
+                      </div>
+                    )}
+                </div>
+              </InfoWindow>
+            )}
           </Map>
         </APIProvider>
 
         {/* Floating Legend */}
-        <div className="absolute bottom-4 left-4 z-10 bg-white/95 backdrop-blur-xs border border-slate-200/90 rounded-lg p-2.5 shadow-md text-xs">
-          <div className="font-heading text-[11px] font-bold text-slate-800 uppercase tracking-wider mb-1.5">
-            Severidad ({selectedField.toUpperCase()})
-          </div>
-          <div className="flex items-center gap-2 font-mono-numbers text-[10px] text-slate-600">
-            <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-slate-700 inline-block"></span> Bajo</span>
-            <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-blue-600 inline-block"></span> Medio</span>
-            <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-orange-500 inline-block"></span> Alto</span>
-            <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-red-600 inline-block"></span> Crítico</span>
-          </div>
+        <div className="absolute bottom-4 left-4 z-10 bg-white/95 backdrop-blur-xs border border-slate-200/90 rounded-lg p-2.5 shadow-md text-xs space-y-1.5">
+          {showProvincesLayer && (
+            <div>
+              <div className="font-heading text-[11px] font-bold text-slate-800 uppercase tracking-wider mb-1">
+                Severidad Provincial ({selectedField.toUpperCase()})
+              </div>
+              <div className="flex items-center gap-2 font-mono-numbers text-[10px] text-slate-600">
+                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-slate-700 inline-block"></span> Bajo</span>
+                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-blue-600 inline-block"></span> Medio</span>
+                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-orange-500 inline-block"></span> Alto</span>
+                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-red-600 inline-block"></span> Crítico</span>
+              </div>
+            </div>
+          )}
+
+          {showTacticalLayer && (
+            <div className={showProvincesLayer ? 'pt-1.5 border-t border-slate-200/80' : ''}>
+              <div className="font-heading text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                Coordenadas Georreferenciadas (4 Hojas)
+              </div>
+              <div className="flex flex-wrap items-center gap-2 font-mono-numbers text-[10px] text-slate-600">
+                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-red-600 inline-block"></span> Homicidio</span>
+                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block"></span> Desaparecidos</span>
+                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-blue-600 inline-block"></span> Aprehendidos</span>
+                <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-violet-600 inline-block"></span> Armas Ilícitas</span>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

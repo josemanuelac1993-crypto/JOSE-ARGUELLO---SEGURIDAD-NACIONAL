@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MonthData } from '../../types/crime';
 import { Chart, registerables } from 'chart.js';
 import {
@@ -8,6 +8,8 @@ import {
   AlertTriangle,
   AlertOctagon,
   FileText,
+  FileDown,
+  CheckCircle2,
   ArrowUpRight,
   TrendingUp,
   TrendingDown,
@@ -17,6 +19,7 @@ import {
 } from 'lucide-react';
 import { MESES_LABEL } from '../../data/initialDb';
 import { HandcuffsIcon } from '../HandcuffsIcon';
+import { exportResumenToPdf } from '../../utils/pdfExport';
 
 Chart.register(...registerables);
 
@@ -58,9 +61,24 @@ export const ResumenTab: React.FC<ResumenTabProps> = ({
   const trendCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const donutChartInstance = useRef<Chart | null>(null);
   const trendChartInstance = useRef<Chart | null>(null);
+  const [pdfSavedName, setPdfSavedName] = useState<string | null>(null);
 
   const grand = monthData.grand;
   const tot = grand.total || 1;
+
+  const handleExportPdf = () => {
+    const fileName = exportResumenToPdf({
+      monthData,
+      currentYear,
+      currentMonth,
+      selectedProvince,
+      previousMonthData,
+      donutCanvas: donutCanvasRef.current,
+      trendCanvas: trendCanvasRef.current,
+    });
+    setPdfSavedName(fileName);
+    setTimeout(() => setPdfSavedName(null), 4500);
+  };
 
   // Initialize and update charts
   useEffect(() => {
@@ -292,15 +310,36 @@ export const ResumenTab: React.FC<ResumenTabProps> = ({
           </div>
         </div>
 
-        <button
-          onClick={onNavigateToNews}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs uppercase tracking-wider transition-all shrink-0 shadow-xs cursor-pointer group active:scale-95"
-        >
-          <Newspaper className="w-4 h-4 text-blue-200 group-hover:scale-110 transition-transform" />
-          <span>Acceso Directo: OECO & Noticias</span>
-          <ArrowRight className="w-4 h-4 text-blue-200 group-hover:translate-x-0.5 transition-transform" />
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            onClick={handleExportPdf}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider transition-all shrink-0 shadow-xs cursor-pointer active:scale-95"
+            title="Descargar informe formal PDF con gráficos y totales del mes seleccionado"
+          >
+            <FileDown className="w-4 h-4 text-emerald-100" />
+            <span>Exportar Informe PDF</span>
+          </button>
+
+          <button
+            onClick={onNavigateToNews}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs uppercase tracking-wider transition-all shrink-0 shadow-xs cursor-pointer group active:scale-95"
+          >
+            <Newspaper className="w-4 h-4 text-blue-200 group-hover:scale-110 transition-transform" />
+            <span>Acceso Directo: OECO & Noticias</span>
+            <ArrowRight className="w-4 h-4 text-blue-200 group-hover:translate-x-0.5 transition-transform" />
+          </button>
+        </div>
       </div>
+
+      {pdfSavedName && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl px-4 py-2.5 text-xs flex items-center justify-between shadow-2xs">
+          <div className="flex items-center gap-2 font-semibold">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>Informe PDF generado y descargado correctamente: <strong>{pdfSavedName}</strong></span>
+          </div>
+          <span className="text-[11px] text-emerald-700 font-mono-numbers">A4 Ejecutivo</span>
+        </div>
+      )}
 
       {/* 4 Main KPI Cards with Domain-Native Aesthetics and Trend Indicators */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
@@ -635,13 +674,23 @@ export const ResumenTab: React.FC<ResumenTabProps> = ({
             </div>
           </div>
 
-          <button
-            onClick={onOpenAiAdvisor}
-            className="w-full mt-4 py-2.5 px-3 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all shadow-xs cursor-pointer active:scale-95"
-          >
-            <FileText className="w-4 h-4" />
-            <span>Abrir Informe Estratégico IA</span>
-          </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-4">
+            <button
+              onClick={handleExportPdf}
+              className="w-full py-2.5 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all shadow-xs cursor-pointer active:scale-95"
+            >
+              <FileDown className="w-4 h-4 text-emerald-400" />
+              <span>Exportar PDF</span>
+            </button>
+
+            <button
+              onClick={onOpenAiAdvisor}
+              className="w-full py-2.5 px-3 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all shadow-xs cursor-pointer active:scale-95"
+            >
+              <FileText className="w-4 h-4" />
+              <span>Informe Estratégico IA</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

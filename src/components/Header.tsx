@@ -1,6 +1,7 @@
 import React from 'react';
-import { Shield, ShieldAlert, Target, AlertTriangle } from 'lucide-react';
+import { Shield, ShieldAlert, Target, AlertTriangle, Cloud, LogIn, LogOut, Loader2 } from 'lucide-react';
 import { HandcuffsIcon } from './HandcuffsIcon';
+import { useFirebase } from '../contexts/FirebaseContext';
 
 interface HeaderProps {
   currentYear?: number;
@@ -13,9 +14,11 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = () => {
+  const { user, authReady, signingIn, syncingCloud, signInWithGoogle, signOutUser } = useFirebase();
+
   return (
     <header
-      className="relative overflow-hidden z-10"
+      className="relative overflow-hidden z-10 border-b border-slate-200/70"
       style={{
         background: 'linear-gradient(180deg, rgba(255, 255, 255, 0.85) 0%, rgba(247, 251, 255, 0.75) 100%)',
         backdropFilter: 'blur(10px)',
@@ -46,43 +49,113 @@ export const Header: React.FC<HeaderProps> = () => {
         }}
       />
 
-      <div className="w-[92%] 2xl:w-[94%] max-w-[1650px] mx-auto py-3.5 sm:py-4 flex flex-col items-center justify-center text-center relative z-10">
-        {/* Centered Title with Institutional Shield and Crime Category Badges */}
-        <div className="flex items-center justify-center gap-3 mb-1">
-          {/* Subtle crime indicators pill on the left */}
-          <div className="hidden lg:flex items-center gap-2 pr-3 py-1 border-r border-slate-200/80">
-            <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-blue-700/80 bg-blue-50/80 px-2 py-0.5 rounded border border-blue-200/60">
-              <ShieldAlert className="w-3 h-3 text-blue-600" /> Robos
-            </span>
-            <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-rose-700/80 bg-rose-50/80 px-2 py-0.5 rounded border border-rose-200/60">
-              <Target className="w-3 h-3 text-rose-600" /> Asesinatos
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-linear-to-br from-blue-700 via-blue-800 to-slate-900 flex items-center justify-center text-white shadow-xs ring-1 ring-blue-900/20">
-              <Shield className="w-4.5 h-4.5 text-amber-400" />
-            </div>
-            <h1 className="font-heading text-xl sm:text-2xl font-bold tracking-tight uppercase text-slate-900 leading-none">
-              Dirección Nacional <span className="text-blue-700">de Seguridad</span>
-            </h1>
-          </div>
-
-          {/* Subtle crime indicators pill on the right */}
-          <div className="hidden lg:flex items-center gap-2 pl-3 py-1 border-l border-slate-200/80">
-            <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-700/80 bg-amber-50/80 px-2 py-0.5 rounded border border-amber-200/60">
-              <AlertTriangle className="w-3 h-3 text-amber-600" /> Extorsiones
-            </span>
-            <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-emerald-700/80 bg-emerald-50/80 px-2 py-0.5 rounded border border-emerald-200/60">
-              <HandcuffsIcon className="w-3 h-3 text-emerald-600" /> Secuestros
+      <div className="w-[92%] 2xl:w-[94%] max-w-[1650px] mx-auto py-3.5 sm:py-4 flex flex-col md:flex-row items-center justify-between gap-2 relative z-10">
+        {/* Left spacer to keep centered title balanced on wide screens */}
+        <div className="hidden md:flex md:w-56 items-center">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100/90 border border-slate-200/80 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+            <Cloud className={`w-3.5 h-3.5 ${user ? 'text-emerald-600' : 'text-slate-400'}`} />
+            <span>
+              {syncingCloud
+                ? 'Sincronizando nube...'
+                : user
+                ? 'Firebase Conectado'
+                : 'Modo Local'}
             </span>
           </div>
         </div>
 
-        {/* Requested Administration Subtitle */}
-        <p className="text-xs sm:text-sm font-semibold text-slate-600 tracking-wide">
-          Administrado por JMAC -Jose Manuel Arguello - Seguridad Física
-        </p>
+        {/* Centered Title with Institutional Shield and Crime Category Badges */}
+        <div className="flex flex-col items-center text-center">
+          <div className="flex items-center justify-center gap-3 mb-1">
+            {/* Subtle crime indicators pill on the left */}
+            <div className="hidden xl:flex items-center gap-2 pr-3 py-1 border-r border-slate-200/80">
+              <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-blue-700/80 bg-blue-50/80 px-2 py-0.5 rounded border border-blue-200/60">
+                <ShieldAlert className="w-3 h-3 text-blue-600" /> Robos
+              </span>
+              <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-rose-700/80 bg-rose-50/80 px-2 py-0.5 rounded border border-rose-200/60">
+                <Target className="w-3 h-3 text-rose-600" /> Asesinatos
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-linear-to-br from-blue-700 via-blue-800 to-slate-900 flex items-center justify-center text-white shadow-xs ring-1 ring-blue-900/20">
+                <Shield className="w-4.5 h-4.5 text-amber-400" />
+              </div>
+              <h1 className="font-heading text-xl sm:text-2xl font-bold tracking-tight uppercase text-slate-900 leading-none">
+                Dirección Nacional <span className="text-blue-700">de Seguridad</span>
+              </h1>
+            </div>
+
+            {/* Subtle crime indicators pill on the right */}
+            <div className="hidden xl:flex items-center gap-2 pl-3 py-1 border-l border-slate-200/80">
+              <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-700/80 bg-amber-50/80 px-2 py-0.5 rounded border border-amber-200/60">
+                <AlertTriangle className="w-3 h-3 text-amber-600" /> Extorsiones
+              </span>
+              <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-emerald-700/80 bg-emerald-50/80 px-2 py-0.5 rounded border border-emerald-200/60">
+                <HandcuffsIcon className="w-3 h-3 text-emerald-600" /> Secuestros
+              </span>
+            </div>
+          </div>
+
+          {/* Requested Administration Subtitle */}
+          <p className="text-xs sm:text-sm font-semibold text-slate-600 tracking-wide">
+            Administrado por JMAC -Jose Manuel Arguello - Seguridad Física
+          </p>
+        </div>
+
+        {/* Right: Firebase Auth / Analyst Cloud Sync Control */}
+        <div className="flex md:w-56 items-center justify-end">
+          {!authReady ? (
+            <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 font-medium px-2.5 py-1">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+              <span>Verificando...</span>
+            </div>
+          ) : user ? (
+            <div className="flex items-center gap-2 bg-white/90 border border-slate-200/90 rounded-lg px-2.5 py-1 shadow-2xs">
+              {user.photoURL ? (
+                <img
+                  src={user.photoURL}
+                  alt={user.displayName || 'Analista'}
+                  className="w-6 h-6 rounded-full border border-slate-200"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <div className="w-6 h-6 rounded-full bg-blue-700 text-white text-[10px] font-bold flex items-center justify-center">
+                  {(user.displayName || 'A').charAt(0).toUpperCase()}
+                </div>
+              )}
+              <div className="text-left leading-tight max-w-[115px]">
+                <div className="text-[11px] font-bold text-slate-800 truncate">
+                  {user.displayName || 'Analista'}
+                </div>
+                <div className="text-[9px] font-semibold text-emerald-700 truncate">
+                  {syncingCloud ? 'Guardando...' : 'Sincronizado'}
+                </div>
+              </div>
+              <button
+                onClick={() => void signOutUser()}
+                className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
+                title="Cerrar sesión en la nube"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={() => void signInWithGoogle()}
+              disabled={signingIn}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-blue-800 text-white text-[11px] font-bold uppercase tracking-wider transition-all shadow-xs cursor-pointer disabled:opacity-60"
+              title="Conectar con Google para sincronizar datos y coordenadas en Firebase Firestore"
+            >
+              {signingIn ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <LogIn className="w-3.5 h-3.5 text-amber-400" />
+              )}
+              <span>{signingIn ? 'Conectando...' : 'Sincronizar Nube'}</span>
+            </button>
+          )}
+        </div>
       </div>
     </header>
   );

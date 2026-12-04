@@ -184,3 +184,35 @@ export interface InfoTerritorioReport {
   monthlyOverallTrend2026: Array<{ month: string; incidents: number; prevented: number }>;
   strategicRecommendations: string[];
 }
+
+export type TacticalCategory = 'homicidio' | 'desaparecidos' | 'aprehendidos' | 'armas';
+
+export interface TacticalIncident {
+  id: string;
+  category: TacticalCategory;
+  province: string;
+  canton: string;
+  sector: string;
+  date: string;
+  time?: string;
+  month: string;
+  year: number;
+  lat: number;
+  lng: number;
+  title: string;
+  detail: string;
+  motivation?: string;
+  weapon?: string;
+  mobilization?: string;
+  modusOperandi?: string;
+  severity: 'crítico' | 'alto' | 'medio' | 'bajo';
+  ownerId?: string;
+}
+
+export interface TacticalSheetSummary {
+  sheetName: string;
+  category: TacticalCategory;
+  totalRows: number;
+  mappedCount: number;
+  skippedCount: number;
+}

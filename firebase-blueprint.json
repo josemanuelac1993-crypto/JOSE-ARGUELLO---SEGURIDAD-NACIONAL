@@ -1,0 +1,213 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil autenticado de analista de seguridad",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID del analista"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Nombre visible del analista"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["analyst", "admin"],
+          "description": "Rol asignado en la plataforma"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Fecha de registro"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Última actualización del perfil"
+        }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "CrimeMonthRecord": {
+      "title": "CrimeMonthRecord",
+      "description": "Registro mensual consolidado de delitos importado por un analista",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID del analista propietario"
+        },
+        "year": {
+          "type": "number",
+          "description": "Año del período"
+        },
+        "month": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z_]+$",
+          "description": "Clave del mes en mayúsculas"
+        },
+        "provincias": {
+          "type": "array",
+          "description": "Lista de métricas por provincia (máximo 30 elementos)"
+        },
+        "grand": {
+          "type": "object",
+          "description": "Totales nacionales del mes"
+        },
+        "horarios": {
+          "type": "object",
+          "description": "Distribución por franjas horarias"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Notas analíticas del período"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de creación"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de actualización"
+        }
+      },
+      "required": ["ownerId", "year", "month", "provincias", "grand", "horarios", "createdAt", "updatedAt"]
+    },
+    "TacticalIncident": {
+      "title": "TacticalIncident",
+      "description": "Evento georreferenciado con coordenadas para mapeo táctico en Google Maps",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID del analista propietario"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["homicidio", "desaparecidos", "aprehendidos", "armas"],
+          "description": "Hoja o categoría delictiva de origen"
+        },
+        "province": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Provincia de Ecuador"
+        },
+        "canton": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Cantón o distrito"
+        },
+        "sector": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Parroquia, sector o ubicación"
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Fecha del evento"
+        },
+        "time": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Hora aproximada del suceso"
+        },
+        "month": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Mes normalizado"
+        },
+        "year": {
+          "type": "number",
+          "description": "Año del evento"
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latitud geográfica"
+        },
+        "lng": {
+          "type": "number",
+          "description": "Longitud geográfica"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "description": "Título descriptivo del incidente"
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Detalle operativo general"
+        },
+        "motivation": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Presunta motivación o móvil del suceso"
+        },
+        "weapon": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Tipo de arma o nombre del objeto empleado/incautado"
+        },
+        "mobilization": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Medio de movilización o vehículo involucrado"
+        },
+        "modusOperandi": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Modalidad o circunstancia operativa"
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["crítico", "alto", "medio", "bajo"],
+          "description": "Nivel de severidad táctica"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de creación"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de actualización"
+        }
+      },
+      "required": ["ownerId", "category", "province", "canton", "sector", "date", "month", "year", "lat", "lng", "title", "detail", "severity", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfiles de analistas autenticados aislados por propietario"
+    },
+    "/crime_months/{recordId}": {
+      "schema": { "$ref": "#/entities/CrimeMonthRecord" },
+      "description": "Datos mensuales de delitos importados y persistidos por cada analista"
+    },
+    "/tactical_incidents/{incidentId}": {
+      "schema": { "$ref": "#/entities/TacticalIncident" },
+      "description": "Registros georreferenciados por hoja (Homicidios, Desaparecidos, Aprehendidos, Armas Ilícitas) para mapeo en Google Maps"
+    }
+  }
+}

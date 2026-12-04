@@ -34,10 +34,21 @@ export const OecoSyncBanner: React.FC<OecoSyncBannerProps> = ({
 }) => {
   const decomisos = syncData?.decomisos;
 
+  const formatNumber = (value: unknown, fallback = 0): string => {
+    const num =
+      typeof value === 'number' && Number.isFinite(value)
+        ? value
+        : typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))
+          ? Number(value)
+          : fallback;
+    return num.toLocaleString('es-EC');
+  };
+
   const formatLastSync = (isoString?: string) => {
     if (!isoString) return 'Sincronizado hoy';
     try {
       const date = new Date(isoString);
+      if (Number.isNaN(date.getTime())) return 'Reciente';
       return date.toLocaleTimeString('es-EC', { hour: '2-digit', minute: '2-digit' }) + ' (' + date.toLocaleDateString('es-EC', { day: '2-digit', month: 'short' }) + ')';
     } catch {
       return 'Reciente';
@@ -131,7 +142,7 @@ export const OecoSyncBanner: React.FC<OecoSyncBannerProps> = ({
 
             <div className="flex items-center gap-2 shrink-0 text-[11px] text-slate-400">
               <span className="font-mono bg-slate-800 px-2 py-0.5 rounded text-emerald-400 font-bold">
-                12 Boletines Indexados
+                {formatNumber(syncData?.newBulletinsCount, 12)} Boletines Indexados
               </span>
             </div>
           </div>
@@ -152,7 +163,7 @@ export const OecoSyncBanner: React.FC<OecoSyncBannerProps> = ({
               </h4>
             </div>
             <div className="text-right text-[11px] text-slate-500">
-              <span>{decomisos.periodo}</span>
+              <span>{decomisos.periodo || 'Acumulado Nacional 2025-2026'}</span>
             </div>
           </div>
 
@@ -165,14 +176,14 @@ export const OecoSyncBanner: React.FC<OecoSyncBannerProps> = ({
                 <Box className="w-4 h-4 text-emerald-600" />
               </div>
               <div className="font-heading text-2xl sm:text-3xl font-black text-emerald-950 font-mono-numbers">
-                {decomisos.alcaloidesToneladas.toLocaleString('es-EC')} <span className="text-sm font-bold text-emerald-700">Ton</span>
+                {formatNumber(decomisos.alcaloidesToneladas)} <span className="text-sm font-bold text-emerald-700">Ton</span>
               </div>
               <div className="text-[11px] text-emerald-800 mt-1 flex items-center gap-1 font-medium">
                 <TrendingUp className="w-3 h-3 text-emerald-600" />
-                <span>+{decomisos.tendenciaPct}% vs período anterior</span>
+                <span>+{decomisos.tendenciaPct ?? 0}% vs período anterior</span>
               </div>
               <div className="text-[10px] text-slate-500 mt-0.5">
-                {decomisos.alcaloidesIncautaciones.toLocaleString('es-EC')} operativos e incautaciones
+                {formatNumber(decomisos.alcaloidesIncautaciones)} operativos e incautaciones
               </div>
             </div>
 
@@ -183,7 +194,7 @@ export const OecoSyncBanner: React.FC<OecoSyncBannerProps> = ({
                 <Crosshair className="w-4 h-4 text-slate-700" />
               </div>
               <div className="font-heading text-2xl sm:text-3xl font-black text-slate-900 font-mono-numbers">
-                {decomisos.armasIncautadasTotal.toLocaleString('es-EC')}
+                {formatNumber(decomisos.armasIncautadasTotal)}
               </div>
               <div className="text-[11px] text-slate-700 mt-1 font-medium">
                 Pistolas, revólveres y escopetas
@@ -200,13 +211,13 @@ export const OecoSyncBanner: React.FC<OecoSyncBannerProps> = ({
                 <Flame className="w-4 h-4 text-rose-600" />
               </div>
               <div className="font-heading text-2xl sm:text-3xl font-black text-rose-900 font-mono-numbers">
-                {decomisos.fusilesTrafico.toLocaleString('es-EC')}
+                {formatNumber(decomisos.fusilesTrafico)}
               </div>
               <div className="text-[11px] text-rose-700 mt-1 font-bold">
                 Calibres 5.56mm y 7.62mm OTAN
               </div>
               <div className="text-[10px] text-slate-500 mt-0.5">
-                {decomisos.municionesDecomisadas.toLocaleString('es-EC')} municiones confiscadas
+                {formatNumber(decomisos.municionesDecomisadas)} municiones confiscadas
               </div>
             </div>
 
@@ -217,13 +228,13 @@ export const OecoSyncBanner: React.FC<OecoSyncBannerProps> = ({
                 <Anchor className="w-4 h-4 text-blue-600" />
               </div>
               <div className="font-heading text-2xl sm:text-3xl font-black text-blue-950 font-mono-numbers">
-                {decomisos.embarcacionesSemiautonomas || 18} <span className="text-sm font-bold text-blue-700">LPV</span>
+                {formatNumber(decomisos.embarcacionesSemiautonomas, 18)} <span className="text-sm font-bold text-blue-700">LPV</span>
               </div>
               <div className="text-[11px] text-blue-800 mt-1 font-medium">
                 Semisumergibles y lanchas rápidas
               </div>
               <div className="text-[10px] text-slate-500 mt-0.5">
-                {decomisos.gruposTerroristasGolpeados || 22} organizaciones neutralizadas
+                {formatNumber(decomisos.gruposTerroristasGolpeados, 22)} organizaciones neutralizadas
               </div>
             </div>
           </div>
@@ -237,22 +248,26 @@ export const OecoSyncBanner: React.FC<OecoSyncBannerProps> = ({
                 <span>Distribución de Incautación por Ejes Portuarios (OECO)</span>
               </div>
               <div className="space-y-2">
-                {decomisos.detallePuertos?.map((p, idx) => (
-                  <div key={idx} className="flex items-center justify-between text-xs">
-                    <span className="text-slate-700 font-medium">{p.puerto}</span>
-                    <div className="flex items-center gap-2">
-                      <div className="w-24 bg-slate-200 rounded-full h-1.5 overflow-hidden">
-                        <div
-                          className="bg-emerald-600 h-1.5 rounded-full"
-                          style={{ width: `${Math.min(100, (p.toneladas / 120) * 100)}%` }}
-                        />
+                {Array.isArray(decomisos.detallePuertos) &&
+                  decomisos.detallePuertos.map((p, idx) => {
+                    const toneladas = typeof p?.toneladas === 'number' && Number.isFinite(p.toneladas) ? p.toneladas : 0;
+                    return (
+                      <div key={idx} className="flex items-center justify-between text-xs">
+                        <span className="text-slate-700 font-medium">{p?.puerto || 'Puerto'}</span>
+                        <div className="flex items-center gap-2">
+                          <div className="w-24 bg-slate-200 rounded-full h-1.5 overflow-hidden">
+                            <div
+                              className="bg-emerald-600 h-1.5 rounded-full"
+                              style={{ width: `${Math.min(100, (toneladas / 120) * 100)}%` }}
+                            />
+                          </div>
+                          <span className="font-mono font-bold text-slate-900 w-16 text-right">
+                            {toneladas} Ton
+                          </span>
+                        </div>
                       </div>
-                      <span className="font-mono font-bold text-slate-900 w-16 text-right">
-                        {p.toneladas} Ton
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                    );
+                  })}
               </div>
             </div>
 
@@ -264,12 +279,13 @@ export const OecoSyncBanner: React.FC<OecoSyncBannerProps> = ({
                   <span>Alertas del Último Rastreo Oficial OECO</span>
                 </div>
                 <ul className="space-y-1.5 text-xs text-slate-600">
-                  {syncData?.lastSyncAlerts.map((alert, idx) => (
-                    <li key={idx} className="flex items-start gap-1.5">
-                      <span className="text-emerald-600 font-bold">▪</span>
-                      <span>{alert}</span>
-                    </li>
-                  ))}
+                  {Array.isArray(syncData?.lastSyncAlerts) &&
+                    syncData.lastSyncAlerts.map((alert, idx) => (
+                      <li key={idx} className="flex items-start gap-1.5">
+                        <span className="text-emerald-600 font-bold">▪</span>
+                        <span>{alert}</span>
+                      </li>
+                    ))}
                 </ul>
               </div>
 

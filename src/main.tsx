@@ -1,6 +1,8 @@
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { FirebaseProvider } from './contexts/FirebaseContext.tsx';
 import './index.css';
 
 // Early global listener and console tap for Google Maps Platform quota defense
@@ -18,6 +20,10 @@ console.error = (...args: unknown[]) => {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary>
+      <FirebaseProvider>
+        <App />
+      </FirebaseProvider>
+    </ErrorBoundary>
   </StrictMode>,
 );

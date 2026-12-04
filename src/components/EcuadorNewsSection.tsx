@@ -35,7 +35,7 @@ interface SyncStats {
 
 type FocusScope = 'ALL_CRIMES' | 'MINISTERIO_INTERIOR' | 'OFICIALES';
 
-const NEWS_STORAGE_KEY = 'jmac_ecuador_live_news_v2';
+const NEWS_STORAGE_KEY = 'jmac_ecuador_live_news_v3';
 
 function formatSyncTimeLabel(isoStr?: string): string {
   if (!isoStr) return 'Sincronización pendiente';

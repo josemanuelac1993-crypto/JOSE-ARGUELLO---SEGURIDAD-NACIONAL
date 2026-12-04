@@ -15,11 +15,14 @@ import { OecoTab } from './components/Tabs/OecoTab';
 import { InfoTerritorioTab } from './components/Tabs/InfoTerritorioTab';
 import { ExcelUploadModal } from './components/ExcelUploadModal';
 import { AiAdvisorPanel } from './components/AiAdvisorPanel';
+import { useFirebase } from './contexts/FirebaseContext';
 import { CheckCircle2, Shield } from 'lucide-react';
 
 const STORAGE_KEY = 'jmac_crime_db_v3';
 
 export default function App() {
+  const { user, cloudMonths, saveCrimeMonthToCloud } = useFirebase();
+
   // Database state with localStorage persistence
   const [database, setDatabase] = useState<YearDatabase>(() => {
     try {
@@ -49,6 +52,28 @@ export default function App() {
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [isAiAdvisorOpen, setIsAiAdvisorOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    const handleQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+  }, []);
+
+  // Merge cloud-persisted crime months from Firebase Firestore when authenticated
+  useEffect(() => {
+    if (!cloudMonths || cloudMonths.length === 0) return;
+    setDatabase((prev) => {
+      const next: YearDatabase = { ...prev };
+      cloudMonths.forEach(({ year, month, data }) => {
+        next[year] = {
+          ...(next[year] || {}),
+          [month]: data,
+        };
+      });
+      return next;
+    });
+  }, [cloudMonths]);
 
   // Available years & months
   const availableYears = useMemo(() => {
@@ -421,7 +446,17 @@ export default function App() {
     setSelectedProvince('all');
     setActiveTab('resumen');
 
-    setToastMessage(`¡Mes ${MESES_LABEL[monthKey] || monthKey} ${year} ingresado y ordenado por la IA con éxito!`);
+    if (user) {
+      void saveCrimeMonthToCloud(year, monthKey, newMonthData).catch((err) => {
+        console.error('Error sincronizando mes con Firestore:', err);
+      });
+    }
+
+    setToastMessage(
+      user
+        ? `¡Mes ${MESES_LABEL[monthKey] || monthKey} ${year} guardado y sincronizado en Firebase!`
+        : `¡Mes ${MESES_LABEL[monthKey] || monthKey} ${year} ingresado y ordenado con éxito!`
+    );
     setTimeout(() => setToastMessage(null), 5000);
   };
 
@@ -480,6 +515,24 @@ export default function App() {
         <div className="fixed bottom-6 right-6 z-50 bg-white border border-emerald-300 border-l-4 border-l-emerald-600 px-4 py-3 rounded-xl shadow-xl flex items-center gap-3 text-xs text-emerald-900 animate-in fade-in slide-in-from-bottom duration-200">
           <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
           <span className="font-medium">{toastMessage}</span>
+        </div>
+      )}
+
+      {/* Google Maps Quota Notification Banner */}
+      {gmpQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
         </div>
       )}
 
