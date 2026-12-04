@@ -25,9 +25,12 @@ import {
   Car,
   FileSpreadsheet,
   X,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { MESES_LABEL } from '../../data/initialDb';
 import { useFirebase } from '../../contexts/FirebaseContext';
+import { useWriteAuth } from '../../contexts/WriteAuthContext';
 import {
   parseGeospatialFiles,
   downloadGeospatialTemplate,
@@ -70,6 +73,7 @@ export const MapaTab: React.FC<MapaTabProps> = ({
     saveTacticalIncidents,
     clearTacticalIncidents,
   } = useFirebase();
+  const { isWriteUnlocked, requestWriteAccess } = useWriteAuth();
 
   const [selectedField, setSelectedField] = useState<'total' | 'robo' | 'extorsion' | 'asesinato' | 'secuestro'>('total');
   const [mapEngine, setMapEngine] = useState<'google' | 'vector'>('google');
@@ -215,6 +219,11 @@ export const MapaTab: React.FC<MapaTabProps> = ({
   const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files ? Array.from(e.target.files) : [];
     if (files.length === 0) return;
+    if (!isWriteUnlocked) {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      requestWriteAccess();
+      return;
+    }
     setIsImporting(true);
     try {
       const result = await parseGeospatialFiles(files);
@@ -467,11 +476,12 @@ export const MapaTab: React.FC<MapaTabProps> = ({
               </div>
 
               <button
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => requestWriteAccess(() => fileInputRef.current?.click())}
                 disabled={isImporting}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold uppercase tracking-wider transition-all shadow-xs cursor-pointer disabled:opacity-60"
+                title={isWriteUnlocked ? 'Subir libro Excel o HTML de coordenadas' : 'Requiere contraseña de autorización'}
               >
-                <Upload className="w-3.5 h-3.5" />
+                {isWriteUnlocked ? <Upload className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-amber-300" />}
                 <span>{isImporting ? 'Cargando...' : 'Subir Excel'}</span>
               </button>
             </div>
@@ -602,11 +612,12 @@ export const MapaTab: React.FC<MapaTabProps> = ({
               className="hidden"
             />
             <button
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => requestWriteAccess(() => fileInputRef.current?.click())}
               disabled={isImporting}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold uppercase tracking-wider transition-all shadow-xs cursor-pointer disabled:opacity-60"
+              title={isWriteUnlocked ? 'Cargar Excel o hojas web HTML' : 'Protegido: requiere contraseña'}
             >
-              <Upload className="w-3.5 h-3.5" />
+              {isWriteUnlocked ? <Upload className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-amber-300" />}
               <span>{isImporting ? 'Procesando...' : 'Cargar Excel / Hojas Web'}</span>
             </button>
 
@@ -621,17 +632,33 @@ export const MapaTab: React.FC<MapaTabProps> = ({
 
             {tacticalIncidents.length > 0 && (
               <button
-                onClick={() => {
-                  setFocusedIncident(null);
-                  void clearTacticalIncidents();
-                }}
+                onClick={() =>
+                  requestWriteAccess(() => {
+                    setFocusedIncident(null);
+                    void clearTacticalIncidents();
+                  })
+                }
                 className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold uppercase tracking-wider transition-all border border-rose-200 cursor-pointer"
+                title={isWriteUnlocked ? 'Eliminar coordenadas cargadas' : 'Protegido: requiere contraseña'}
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                {isWriteUnlocked ? <Trash2 className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
                 <span>Limpiar ({tacticalIncidents.length})</span>
               </button>
             )}
           </div>
+        </div>
+        <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-1.5">
+          {isWriteUnlocked ? (
+            <>
+              <Unlock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span className="text-emerald-800">Sesión de edición desbloqueada: puedes cargar archivos Excel/HTML y modificar marcadores.</span>
+            </>
+          ) : (
+            <>
+              <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span>Carga y modificación protegidas con contraseña. Cualquier usuario puede consultar los filtros y el mapa.</span>
+            </>
+          )}
         </div>
 
         {/* Frameset Warning or Sheet Import Summary */}

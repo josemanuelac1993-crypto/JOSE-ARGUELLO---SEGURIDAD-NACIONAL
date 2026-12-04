@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -9,11 +9,12 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   setDoc,
-  deleteDoc,
   onSnapshot,
   query,
   where,
+  limit,
   serverTimestamp,
   writeBatch,
 } from 'firebase/firestore';
@@ -27,13 +28,21 @@ import {
 import { MonthData, TacticalIncident } from '../types/crime';
 
 const LOCAL_TACTICAL_KEY = 'jmac_tactical_incidents_v1';
+const ROOT_ADMIN_EMAIL = 'josemanuelac1993@gmail.com';
+
+interface CloudMonthEntry {
+  year: number;
+  month: string;
+  data: MonthData;
+}
 
 interface FirebaseContextValue {
   user: User | null;
   authReady: boolean;
   signingIn: boolean;
   authError: string | null;
-  cloudMonths: Array<{ year: number; month: string; data: MonthData }>;
+  isAdminUser: boolean;
+  cloudMonths: CloudMonthEntry[];
   tacticalIncidents: TacticalIncident[];
   syncingCloud: boolean;
   signInWithGoogle: () => Promise<void>;
@@ -61,6 +70,58 @@ const clampNum = (val: unknown, min: number, max: number, fallback: number): num
   return Math.min(max, Math.max(min, n));
 };
 
+function mapMonthDoc(d: Record<string, any>): CloudMonthEntry | null {
+  if (typeof d.year !== 'number' || typeof d.month !== 'string' || !Array.isArray(d.provincias) || !d.grand) {
+    return null;
+  }
+  return {
+    year: d.year,
+    month: d.month,
+    data: {
+      provincias: d.provincias,
+      grand: d.grand,
+      horarios: d.horarios || {
+        madrugada: { robo: 0, secuestro: 0, asesinato: 0, extorsion: 0 },
+        manana: { robo: 0, secuestro: 0, asesinato: 0, extorsion: 0 },
+        tarde: { robo: 0, secuestro: 0, asesinato: 0, extorsion: 0 },
+        noche: { robo: 0, secuestro: 0, asesinato: 0, extorsion: 0 },
+      },
+      flagrancia: d.flagrancia,
+      tentativa: d.tentativa,
+      zonaNacional: d.zonaNacional,
+      cantones: Array.isArray(d.cantones) ? d.cantones : undefined,
+      horariosProv: Array.isArray(d.horariosProv) ? d.horariosProv : undefined,
+      notes: d.notes,
+      isAiImported: true,
+    },
+  };
+}
+
+function mapIncidentDoc(docId: string, d: Record<string, any>): TacticalIncident | null {
+  if (typeof d.lat !== 'number' || typeof d.lng !== 'number') return null;
+  return {
+    id: docId,
+    ownerId: d.ownerId,
+    category: d.category,
+    province: d.province,
+    canton: d.canton || '',
+    sector: d.sector || '',
+    date: d.date || '',
+    time: d.time || undefined,
+    month: d.month || '',
+    year: typeof d.year === 'number' ? d.year : 2026,
+    lat: d.lat,
+    lng: d.lng,
+    title: d.title || 'Evento Georreferenciado',
+    detail: d.detail || '',
+    motivation: d.motivation || undefined,
+    weapon: d.weapon || undefined,
+    mobilization: d.mobilization || undefined,
+    modusOperandi: d.modusOperandi || undefined,
+    severity: d.severity || 'alto',
+  };
+}
+
 export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -68,7 +129,12 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [authError, setAuthError] = useState<string | null>(null);
   const [syncingCloud, setSyncingCloud] = useState(false);
 
-  const [cloudMonths, setCloudMonths] = useState<Array<{ year: number; month: string; data: MonthData }>>([]);
+  const [publishedMonths, setPublishedMonths] = useState<CloudMonthEntry[]>([]);
+  const [ownerMonths, setOwnerMonths] = useState<CloudMonthEntry[]>([]);
+  const [cloudMonths, setCloudMonths] = useState<CloudMonthEntry[]>([]);
+
+  const [publishedIncidents, setPublishedIncidents] = useState<TacticalIncident[]>([]);
+  const [ownerIncidents, setOwnerIncidents] = useState<TacticalIncident[]>([]);
   const [tacticalIncidents, setTacticalIncidents] = useState<TacticalIncident[]>(() => {
     try {
       const stored = localStorage.getItem(LOCAL_TACTICAL_KEY);
@@ -81,6 +147,27 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     return [];
   });
+
+  const isAdminUser = Boolean(user && user.emailVerified && user.email === ROOT_ADMIN_EMAIL);
+  const syncedLocalOnSignInRef = useRef<string | null>(null);
+
+  // Merge published + owner months cleanly
+  useEffect(() => {
+    const merged = new globalThis.Map<string, CloudMonthEntry>();
+    publishedMonths.forEach((m) => merged.set(`${m.year}_${m.month}`, m));
+    ownerMonths.forEach((m) => merged.set(`${m.year}_${m.month}`, m));
+    setCloudMonths(Array.from(merged.values()));
+  }, [publishedMonths, ownerMonths]);
+
+  // Merge published + owner tactical incidents cleanly (preserving local offline entries if cloud is empty)
+  useEffect(() => {
+    const merged = new globalThis.Map<string, TacticalIncident>();
+    publishedIncidents.forEach((inc) => merged.set(inc.id, inc));
+    ownerIncidents.forEach((inc) => merged.set(inc.id, inc));
+    if (merged.size > 0) {
+      setTacticalIncidents(Array.from(merged.values()));
+    }
+  }, [publishedIncidents, ownerIncidents]);
 
   // Persist tactical incidents locally as well
   useEffect(() => {
@@ -108,7 +195,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             await setDoc(userRef, {
               uid: firebaseUser.uid,
               displayName,
-              role: 'analyst',
+              role: firebaseUser.email === ROOT_ADMIN_EMAIL ? 'admin' : 'analyst',
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
@@ -123,11 +210,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             );
           }
         } catch (err) {
-          // Log structured error without crashing UI boot
           try {
             handleFirestoreError(err, OperationType.WRITE, userDocPath);
           } catch {
-            // handled via console.error inside handleFirestoreError
+            // logged cleanly
           }
         }
       }
@@ -136,48 +222,94 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return () => unsubscribe();
   }, []);
 
-  // Subscribe to Firestore collections ONLY when authReady && user is authenticated
+  // Subscribe to published institutional datasets once authReady is true (works on Vercel/published URLs without login)
+  useEffect(() => {
+    if (!authReady) return;
+
+    const pubMonthsQ = query(
+      collection(db, 'crime_months'),
+      where('isPublished', '==', true),
+      limit(100)
+    );
+
+    const unsubPubMonths = onSnapshot(
+      pubMonthsQ,
+      (snapshot) => {
+        const loaded: CloudMonthEntry[] = [];
+        snapshot.forEach((docSnap) => {
+          const mapped = mapMonthDoc(docSnap.data());
+          if (mapped) loaded.push(mapped);
+        });
+        setPublishedMonths(loaded);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'crime_months[published]');
+        } catch {
+          // surfaced cleanly
+        }
+      }
+    );
+
+    const pubIncidentsQ = query(
+      collection(db, 'tactical_incidents'),
+      where('isPublished', '==', true),
+      limit(400)
+    );
+
+    const unsubPubIncidents = onSnapshot(
+      pubIncidentsQ,
+      (snapshot) => {
+        const items: TacticalIncident[] = [];
+        snapshot.forEach((docSnap) => {
+          const mapped = mapIncidentDoc(docSnap.id, docSnap.data());
+          if (mapped) items.push(mapped);
+        });
+        setPublishedIncidents(items);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'tactical_incidents[published]');
+        } catch {
+          // surfaced cleanly
+        }
+      }
+    );
+
+    return () => {
+      unsubPubMonths();
+      unsubPubIncidents();
+    };
+  }, [authReady]);
+
+  // Subscribe to owner-private collections when authenticated
   useEffect(() => {
     if (!authReady || !user) {
-      setCloudMonths([]);
+      setOwnerMonths([]);
+      setOwnerIncidents([]);
+      syncedLocalOnSignInRef.current = null;
       return;
     }
 
     const monthsQuery = query(
       collection(db, 'crime_months'),
-      where('ownerId', '==', user.uid)
+      where('ownerId', '==', user.uid),
+      limit(100)
     );
 
     const unsubMonths = onSnapshot(
       monthsQuery,
       (snapshot) => {
-        const loaded: Array<{ year: number; month: string; data: MonthData }> = [];
+        const loaded: CloudMonthEntry[] = [];
         snapshot.forEach((docSnap) => {
-          const d = docSnap.data();
-          if (typeof d.year === 'number' && typeof d.month === 'string' && Array.isArray(d.provincias) && d.grand) {
-            loaded.push({
-              year: d.year,
-              month: d.month,
-              data: {
-                provincias: d.provincias,
-                grand: d.grand,
-                horarios: d.horarios || {
-                  madrugada: { robo: 0, secuestro: 0, asesinato: 0, extorsion: 0 },
-                  manana: { robo: 0, secuestro: 0, asesinato: 0, extorsion: 0 },
-                  tarde: { robo: 0, secuestro: 0, asesinato: 0, extorsion: 0 },
-                  noche: { robo: 0, secuestro: 0, asesinato: 0, extorsion: 0 },
-                },
-                notes: d.notes,
-                isAiImported: true,
-              },
-            });
-          }
+          const mapped = mapMonthDoc(docSnap.data());
+          if (mapped) loaded.push(mapped);
         });
-        setCloudMonths(loaded);
+        setOwnerMonths(loaded);
       },
       (error) => {
         try {
-          handleFirestoreError(error, OperationType.LIST, 'crime_months');
+          handleFirestoreError(error, OperationType.LIST, 'crime_months[owner]');
         } catch {
           // surfaced cleanly
         }
@@ -186,7 +318,8 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     const incidentsQuery = query(
       collection(db, 'tactical_incidents'),
-      where('ownerId', '==', user.uid)
+      where('ownerId', '==', user.uid),
+      limit(400)
     );
 
     const unsubIncidents = onSnapshot(
@@ -194,38 +327,14 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       (snapshot) => {
         const items: TacticalIncident[] = [];
         snapshot.forEach((docSnap) => {
-          const d = docSnap.data();
-          if (typeof d.lat === 'number' && typeof d.lng === 'number') {
-            items.push({
-              id: docSnap.id,
-              ownerId: d.ownerId,
-              category: d.category,
-              province: d.province,
-              canton: d.canton || '',
-              sector: d.sector || '',
-              date: d.date || '',
-              time: d.time || undefined,
-              month: d.month || '',
-              year: typeof d.year === 'number' ? d.year : 2026,
-              lat: d.lat,
-              lng: d.lng,
-              title: d.title || 'Evento Georreferenciado',
-              detail: d.detail || '',
-              motivation: d.motivation || undefined,
-              weapon: d.weapon || undefined,
-              mobilization: d.mobilization || undefined,
-              modusOperandi: d.modusOperandi || undefined,
-              severity: d.severity || 'alto',
-            });
-          }
+          const mapped = mapIncidentDoc(docSnap.id, docSnap.data());
+          if (mapped) items.push(mapped);
         });
-        if (items.length > 0) {
-          setTacticalIncidents(items);
-        }
+        setOwnerIncidents(items);
       },
       (error) => {
         try {
-          handleFirestoreError(error, OperationType.LIST, 'tactical_incidents');
+          handleFirestoreError(error, OperationType.LIST, 'tactical_incidents[owner]');
         } catch {
           // surfaced cleanly
         }
@@ -265,6 +374,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const safeMonth = clampStr(monthKey.toUpperCase().replace(/[^A-Z_]/g, ''), 32, 'ENERO');
       const docId = sanitizeId(`${user.uid}_${year}_${safeMonth}`, 'month');
       const path = `crime_months/${docId}`;
+      const publishFlag = user.email === ROOT_ADMIN_EMAIL;
 
       setSyncingCloud(true);
       try {
@@ -304,16 +414,42 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             noche: { robo: 0, secuestro: 0, asesinato: 0, extorsion: 0 },
           },
           notes: clampStr(data.notes || `Importado ${safeMonth} ${year}`, 2000),
+          isPublished: publishFlag,
           updatedAt: serverTimestamp(),
         };
 
+        if (data.flagrancia) payload.flagrancia = data.flagrancia;
+        if (data.tentativa) payload.tentativa = data.tentativa;
+        if (data.zonaNacional) payload.zonaNacional = data.zonaNacional;
+        if (Array.isArray(data.cantones)) {
+          payload.cantones = data.cantones.slice(0, 250).map((c) => ({
+            prov: clampStr(c.prov, 80, ''),
+            canton: clampStr(c.canton, 100, ''),
+            robo: Number(c.robo) || 0,
+            extorsion: Number(c.extorsion) || 0,
+            asesinato: Number(c.asesinato) || 0,
+            secuestro: Number(c.secuestro) || 0,
+            secuestroExt: Number(c.secuestroExt) || 0,
+            total: Number(c.total) || 0,
+          }));
+        }
+        if (Array.isArray(data.horariosProv)) {
+          payload.horariosProv = data.horariosProv.slice(0, 30).map((hp) => ({
+            prov: clampStr(hp.prov, 80, ''),
+            mad: Number(hp.mad) || 0,
+            man: Number(hp.man) || 0,
+            tar: Number(hp.tar) || 0,
+            noc: Number(hp.noc) || 0,
+            tot: Number(hp.tot) || 0,
+          }));
+        }
+
         if (!existingSnap.exists()) {
           payload.createdAt = serverTimestamp();
-          await setDoc(ref, payload);
         } else {
           payload.createdAt = existingSnap.data().createdAt || serverTimestamp();
-          await setDoc(ref, payload);
         }
+        await setDoc(ref, payload);
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, path);
       } finally {
@@ -336,6 +472,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       if (!user || !user.emailVerified || incidents.length === 0) return;
 
+      const publishFlag = user.email === ROOT_ADMIN_EMAIL;
       setSyncingCloud(true);
       const collectionPath = 'tactical_incidents';
       try {
@@ -343,7 +480,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         const maxToSync = incidents.slice(0, 400);
         const batch = writeBatch(db);
         maxToSync.forEach((item, idx) => {
-          const safeId = sanitizeId(`${user.uid}_${item.id || idx}`, 'inc');
+          const rawId = item.id || `${idx}`;
+          const safeId = rawId.startsWith(`${user.uid}_`)
+            ? sanitizeId(rawId, 'inc')
+            : sanitizeId(`${user.uid}_${rawId}`, 'inc');
           const ref = doc(db, collectionPath, safeId);
           const payload: Record<string, unknown> = {
             ownerId: user.uid,
@@ -359,6 +499,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             title: clampStr(item.title, 180, 'Incidente'),
             detail: clampStr(item.detail, 500, ''),
             severity: item.severity,
+            isPublished: publishFlag,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
@@ -380,26 +521,44 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [user]
   );
 
+  // If the analyst uploaded local tactical coordinates before signing in, automatically push them to Firestore on sign-in
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) return;
+    if (syncedLocalOnSignInRef.current === user.uid) return;
+    syncedLocalOnSignInRef.current = user.uid;
+
+    const unsyncedLocal = tacticalIncidents.filter((inc) => !inc.ownerId);
+    if (unsyncedLocal.length > 0) {
+      void saveTacticalIncidents(unsyncedLocal, false).catch(() => {});
+    }
+  }, [authReady, user, tacticalIncidents, saveTacticalIncidents]);
+
   const clearTacticalIncidents = useCallback(async () => {
-    const toDelete = [...tacticalIncidents];
     setTacticalIncidents([]);
+    setOwnerIncidents([]);
+    if (isAdminUser) setPublishedIncidents([]);
     localStorage.removeItem(LOCAL_TACTICAL_KEY);
 
-    if (!user || !user.emailVerified || toDelete.length === 0) return;
+    if (!user || !user.emailVerified) return;
     setSyncingCloud(true);
     try {
-      await Promise.all(
-        toDelete.slice(0, 200).map((item) => {
-          const safeId = sanitizeId(item.id, 'inc');
-          return deleteDoc(doc(db, 'tactical_incidents', safeId)).catch(() => {});
-        })
+      const q = query(
+        collection(db, 'tactical_incidents'),
+        where('ownerId', '==', user.uid),
+        limit(400)
       );
+      const snap = await getDocs(q);
+      if (!snap.empty) {
+        const batch = writeBatch(db);
+        snap.docs.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, 'tactical_incidents');
     } finally {
       setSyncingCloud(false);
     }
-  }, [user, tacticalIncidents]);
+  }, [user, isAdminUser]);
 
   return (
     <FirebaseContext.Provider
@@ -408,6 +567,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         authReady,
         signingIn,
         authError,
+        isAdminUser,
         cloudMonths,
         tacticalIncidents,
         syncingCloud,

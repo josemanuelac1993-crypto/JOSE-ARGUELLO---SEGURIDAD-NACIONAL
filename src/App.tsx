@@ -16,12 +16,14 @@ import { InfoTerritorioTab } from './components/Tabs/InfoTerritorioTab';
 import { ExcelUploadModal } from './components/ExcelUploadModal';
 import { AiAdvisorPanel } from './components/AiAdvisorPanel';
 import { useFirebase } from './contexts/FirebaseContext';
+import { WriteAuthProvider, useWriteAuth } from './contexts/WriteAuthContext';
 import { CheckCircle2, Shield } from 'lucide-react';
 
 const STORAGE_KEY = 'jmac_crime_db_v3';
 
-export default function App() {
+function AppContent() {
   const { user, cloudMonths, saveCrimeMonthToCloud } = useFirebase();
+  const { isWriteUnlocked, requestWriteAccess } = useWriteAuth();
 
   // Database state with localStorage persistence
   const [database, setDatabase] = useState<YearDatabase>(() => {
@@ -33,7 +35,7 @@ export default function App() {
           ...INITIAL_DB,
           ...parsed,
           2025: { ...INITIAL_DB[2025], ...(parsed[2025] || {}) },
-          2026: { ...(parsed[2026] || {}), ...INITIAL_DB[2026] }
+          2026: { ...INITIAL_DB[2026], ...(parsed[2026] || {}) }
         };
       }
     } catch (e) {
@@ -54,13 +56,23 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
 
+  const openProtectedUpload = () => {
+    requestWriteAccess(() => setIsUploadOpen(true));
+  };
+
+  useEffect(() => {
+    if (!isWriteUnlocked && isUploadOpen) {
+      setIsUploadOpen(false);
+    }
+  }, [isWriteUnlocked, isUploadOpen]);
+
   useEffect(() => {
     const handleQuotaExceeded = () => setGmpQuotaExceeded(true);
     window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
     return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
   }, []);
 
-  // Merge cloud-persisted crime months from Firebase Firestore when authenticated
+  // Merge cloud-persisted crime months from Firebase Firestore (published or owner-scoped)
   useEffect(() => {
     if (!cloudMonths || cloudMonths.length === 0) return;
     setDatabase((prev) => {
@@ -74,6 +86,28 @@ export default function App() {
       return next;
     });
   }, [cloudMonths]);
+
+  // Auto-sync locally imported months to Firestore once verified user signs in
+  const syncedDbUserRef = React.useRef<string | null>(null);
+  useEffect(() => {
+    if (!user || !user.emailVerified) {
+      syncedDbUserRef.current = null;
+      return;
+    }
+    if (syncedDbUserRef.current === user.uid) return;
+    syncedDbUserRef.current = user.uid;
+
+    const existingCloudKeys = new Set(cloudMonths.map((m) => `${m.year}_${m.month}`));
+    Object.entries(database).forEach(([yrStr, monthsObj]) => {
+      const yr = Number(yrStr);
+      if (!monthsObj) return;
+      Object.entries(monthsObj).forEach(([mKey, mData]) => {
+        if (mData?.isAiImported && !existingCloudKeys.has(`${yr}_${mKey}`)) {
+          void saveCrimeMonthToCloud(yr, mKey, mData).catch(() => {});
+        }
+      });
+    });
+  }, [user, database, cloudMonths, saveCrimeMonthToCloud]);
 
   // Available years & months
   const availableYears = useMemo(() => {
@@ -421,8 +455,12 @@ export default function App() {
     }, 120);
   };
 
-  // Handle saving new Excel month data
+  // Handle saving new Excel month data (Write-Protected)
   const handleSaveMonthData = (year: number, monthKey: string, newMonthData: MonthData) => {
+    if (!isWriteUnlocked) {
+      requestWriteAccess();
+      return;
+    }
     setDatabase((prev) => {
       const updated = {
         ...prev,
@@ -546,7 +584,7 @@ export default function App() {
         monthLabel={MESES_LABEL[selectedMonth] || selectedMonth}
         grandTotal={activeMonthData.grand}
         isAiImported={activeMonthData.isAiImported}
-        onOpenUpload={() => setIsUploadOpen(true)}
+        onOpenUpload={openProtectedUpload}
         onOpenAiAdvisor={() => setIsAiAdvisorOpen(true)}
       />
 
@@ -626,7 +664,7 @@ export default function App() {
         {activeTab === 'especiales' && (
           <EspecialesTab
             database={database}
-            onOpenUpload={() => setIsUploadOpen(true)}
+            onOpenUpload={openProtectedUpload}
           />
         )}
 
@@ -635,7 +673,7 @@ export default function App() {
 
         {/* Tab 8: INFO - TERRITORIO (Seguridad Portuaria & Inteligencia Territorial) */}
         {activeTab === 'territorio' && (
-          <InfoTerritorioTab onOpenUpload={() => setIsUploadOpen(true)} />
+          <InfoTerritorioTab onOpenUpload={openProtectedUpload} />
         )}
       </main>
 
@@ -677,5 +715,13 @@ export default function App() {
         </div>
       </footer>
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <WriteAuthProvider>
+      <AppContent />
+    </WriteAuthProvider>
   );
 }

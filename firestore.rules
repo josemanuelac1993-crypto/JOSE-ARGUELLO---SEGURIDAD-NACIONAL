@@ -48,15 +48,25 @@ service cloud.firestore {
     }
 
     function isValidCrimeMonthRecord(data) {
-      return data.keys().hasAll(['ownerId', 'year', 'month', 'provincias', 'grand', 'horarios', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'year', 'month', 'provincias', 'grand', 'horarios', 'notes', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['ownerId', 'year', 'month', 'provincias', 'grand', 'horarios', 'isPublished', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'year', 'month', 'provincias', 'grand', 'horarios',
+          'flagrancia', 'tentativa', 'zonaNacional', 'cantones', 'horariosProv',
+          'notes', 'isPublished', 'createdAt', 'updatedAt'
+        ])
         && data.ownerId is string && isValidId(data.ownerId)
         && data.year is number && data.year >= 2020 && data.year <= 2035
         && data.month is string && data.month.size() >= 3 && data.month.size() <= 32 && data.month.matches('^[A-Z_]+$')
         && data.provincias is list && data.provincias.size() >= 1 && data.provincias.size() <= 30 && data.provincias[0] is map
         && data.grand is map && data.grand.keys().hasAll(['robo', 'secuestro', 'asesinato', 'extorsion', 'total'])
         && data.horarios is map
+        && (!('flagrancia' in data) || data.flagrancia is map)
+        && (!('tentativa' in data) || data.tentativa is map)
+        && (!('zonaNacional' in data) || data.zonaNacional is map)
+        && (!('cantones' in data) || (data.cantones is list && data.cantones.size() <= 250 && (data.cantones.size() == 0 || data.cantones[0] is map)))
+        && (!('horariosProv' in data) || (data.horariosProv is list && data.horariosProv.size() <= 30 && (data.horariosProv.size() == 0 || data.horariosProv[0] is map)))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
+        && data.isPublished is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -65,13 +75,13 @@ service cloud.firestore {
       return data.keys().hasAll([
           'ownerId', 'category', 'province', 'canton', 'sector',
           'date', 'month', 'year', 'lat', 'lng', 'title', 'detail',
-          'severity', 'createdAt', 'updatedAt'
+          'severity', 'isPublished', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'ownerId', 'category', 'province', 'canton', 'sector',
           'date', 'time', 'month', 'year', 'lat', 'lng', 'title', 'detail',
           'motivation', 'weapon', 'mobilization', 'modusOperandi',
-          'severity', 'createdAt', 'updatedAt'
+          'severity', 'isPublished', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && isValidId(data.ownerId)
         && data.category is string && data.category in ['homicidio', 'desaparecidos', 'aprehendidos', 'armas']
@@ -91,6 +101,7 @@ service cloud.firestore {
         && (!('mobilization' in data) || (data.mobilization is string && data.mobilization.size() <= 160))
         && (!('modusOperandi' in data) || (data.modusOperandi is string && data.modusOperandi.size() <= 160))
         && data.severity is string && data.severity in ['crítico', 'alto', 'medio', 'bajo']
+        && data.isPublished is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -126,14 +137,19 @@ service cloud.firestore {
       allow delete: if isVerified() && isValidId(userId) && isAdmin();
     }
 
-    // 5. Imported Monthly Crime Datasets (Owner-Scoped)
+    // 5. Monthly Crime Datasets (Published datasets readable publicly; writes restricted to verified owner/admin; publishing restricted to admin)
     match /crime_months/{recordId} {
-      allow get: if isSignedIn() && isValidId(recordId) && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isRootAdminEmail());
+      allow get: if isValidId(recordId) && (
+        existing().isPublished == true ||
+        (isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin()))
+      );
+      allow list: if (resource.data.isPublished == true) ||
+        (isSignedIn() && (resource.data.ownerId == request.auth.uid || isRootAdminEmail()));
       allow create: if isVerified()
         && isValidId(recordId)
         && isValidCrimeMonthRecord(incoming())
         && incoming().ownerId == request.auth.uid
+        && (!incoming().isPublished || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
@@ -142,19 +158,29 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['year', 'month', 'provincias', 'grand', 'horarios', 'notes', 'updatedAt'])
+        && (!incoming().isPublished || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'year', 'month', 'provincias', 'grand', 'horarios',
+          'flagrancia', 'tentativa', 'zonaNacional', 'cantones', 'horariosProv',
+          'notes', 'isPublished', 'updatedAt'
+        ])
         && (existing().ownerId == request.auth.uid || isAdmin());
       allow delete: if isVerified() && isValidId(recordId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
-    // 6. Georeferenced Tactical Coordinates (4-Sheet Incident Points)
+    // 6. Georeferenced Tactical Coordinates (Published datasets readable publicly; writes restricted to verified owner/admin; publishing restricted to admin)
     match /tactical_incidents/{incidentId} {
-      allow get: if isSignedIn() && isValidId(incidentId) && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isRootAdminEmail());
+      allow get: if isValidId(incidentId) && (
+        existing().isPublished == true ||
+        (isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin()))
+      );
+      allow list: if (resource.data.isPublished == true) ||
+        (isSignedIn() && (resource.data.ownerId == request.auth.uid || isRootAdminEmail()));
       allow create: if isVerified()
         && isValidId(incidentId)
         && isValidTacticalIncident(incoming())
         && incoming().ownerId == request.auth.uid
+        && (!incoming().isPublished || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
@@ -163,11 +189,12 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && (!incoming().isPublished || isAdmin())
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'category', 'province', 'canton', 'sector',
           'date', 'time', 'month', 'year', 'lat', 'lng',
           'title', 'detail', 'motivation', 'weapon',
-          'mobilization', 'modusOperandi', 'severity', 'updatedAt'
+          'mobilization', 'modusOperandi', 'severity', 'isPublished', 'updatedAt'
         ])
         && (existing().ownerId == request.auth.uid || isAdmin());
       allow delete: if isVerified() && isValidId(incidentId) && (existing().ownerId == request.auth.uid || isAdmin());

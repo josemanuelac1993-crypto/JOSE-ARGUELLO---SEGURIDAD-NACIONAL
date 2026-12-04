@@ -1,0 +1,4 @@
+.gmp_cache/
+security_spec.md
+*.log
+.DS_Store

@@ -69,10 +69,34 @@
           "type": "object",
           "description": "Distribución por franjas horarias"
         },
+        "flagrancia": {
+          "type": "object",
+          "description": "Desglose de flagrancia por tipo de delito"
+        },
+        "tentativa": {
+          "type": "object",
+          "description": "Desglose de tentativa vs consumado"
+        },
+        "zonaNacional": {
+          "type": "object",
+          "description": "Totales urbanos vs rurales nacionales"
+        },
+        "cantones": {
+          "type": "array",
+          "description": "Lista de cantones críticos (máximo 250 elementos)"
+        },
+        "horariosProv": {
+          "type": "array",
+          "description": "Franjas horarias por provincia (máximo 30 elementos)"
+        },
         "notes": {
           "type": "string",
           "maxLength": 2000,
           "description": "Notas analíticas del período"
+        },
+        "isPublished": {
+          "type": "boolean",
+          "description": "Indica si el mes es visible públicamente en el sitio publicado"
         },
         "createdAt": {
           "type": "string",
@@ -85,7 +109,7 @@
           "description": "Timestamp de actualización"
         }
       },
-      "required": ["ownerId", "year", "month", "provincias", "grand", "horarios", "createdAt", "updatedAt"]
+      "required": ["ownerId", "year", "month", "provincias", "grand", "horarios", "isPublished", "createdAt", "updatedAt"]
     },
     "TacticalIncident": {
       "title": "TacticalIncident",
@@ -182,6 +206,10 @@
           "enum": ["crítico", "alto", "medio", "bajo"],
           "description": "Nivel de severidad táctica"
         },
+        "isPublished": {
+          "type": "boolean",
+          "description": "Indica si el suceso georreferenciado es visible públicamente en el sitio publicado"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -193,7 +221,7 @@
           "description": "Timestamp de actualización"
         }
       },
-      "required": ["ownerId", "category", "province", "canton", "sector", "date", "month", "year", "lat", "lng", "title", "detail", "severity", "createdAt", "updatedAt"]
+      "required": ["ownerId", "category", "province", "canton", "sector", "date", "month", "year", "lat", "lng", "title", "detail", "severity", "isPublished", "createdAt", "updatedAt"]
     }
   },
   "firestore": {

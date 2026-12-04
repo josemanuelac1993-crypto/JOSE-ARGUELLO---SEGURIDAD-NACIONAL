@@ -25,6 +25,7 @@ import {
 } from '../utils/excelParser';
 import { MonthData, ProvinceData } from '../types/crime';
 import { MESES_LABEL } from '../data/initialDb';
+import { useWriteAuth } from '../contexts/WriteAuthContext';
 
 interface ExcelUploadModalProps {
   isOpen: boolean;
@@ -51,6 +52,7 @@ export const ExcelUploadModal: React.FC<ExcelUploadModalProps> = ({
   const [aiAlerts, setAiAlerts] = useState<string[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const { isWriteUnlocked, getAuthHeaders, requestWriteAccess, lockWriteAccess } = useWriteAuth();
 
   if (!isOpen) return null;
 
@@ -80,6 +82,10 @@ export const ExcelUploadModal: React.FC<ExcelUploadModalProps> = ({
   };
 
   const processFile = async (file: File) => {
+    if (!isWriteUnlocked) {
+      requestWriteAccess();
+      return;
+    }
     setLoading(true);
     setErrorMsg(null);
     setFileSelected(file.name);
@@ -112,12 +118,21 @@ export const ExcelUploadModal: React.FC<ExcelUploadModalProps> = ({
         payload.fileBase64 = base64;
       }
 
-      // Call server-side multimodal extraction
+      // Call server-side multimodal extraction (authorized with write Bearer token)
       const response = await fetch('/api/ai/extract-file', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+        },
         body: JSON.stringify(payload),
       });
+
+      if (response.status === 401) {
+        await lockWriteAccess();
+        requestWriteAccess();
+        throw new Error('Sesión de edición expirada o no autorizada. Ingresa la contraseña para continuar.');
+      }
 
       if (!response.ok) {
         const errJson = await response.json().catch(() => ({}));
@@ -181,6 +196,10 @@ export const ExcelUploadModal: React.FC<ExcelUploadModalProps> = ({
 
   // Instant demo loader with official FGE Octubre 2026 data
   const loadDemoData = () => {
+    if (!isWriteUnlocked) {
+      requestWriteAccess();
+      return;
+    }
     setLoading(true);
     setFileSelected('DELITOS_OCTUBRE_2026_FGE.pdf');
     setFileTypeDetected('pdf');
@@ -204,6 +223,10 @@ export const ExcelUploadModal: React.FC<ExcelUploadModalProps> = ({
 
   const handleSave = () => {
     if (!extractedData) return;
+    if (!isWriteUnlocked) {
+      requestWriteAccess();
+      return;
+    }
     onSaveMonthData(extractedYear, extractedMonth.toUpperCase(), extractedData);
     onClose();
   };

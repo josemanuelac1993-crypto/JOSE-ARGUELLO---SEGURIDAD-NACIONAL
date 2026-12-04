@@ -1,7 +1,8 @@
 import React from 'react';
-import { Shield, ShieldAlert, Target, AlertTriangle, Cloud, LogIn, LogOut, Loader2 } from 'lucide-react';
+import { Shield, ShieldAlert, Target, AlertTriangle, Cloud, LogIn, LogOut, Loader2, Lock, Unlock } from 'lucide-react';
 import { HandcuffsIcon } from './HandcuffsIcon';
 import { useFirebase } from '../contexts/FirebaseContext';
+import { useWriteAuth } from '../contexts/WriteAuthContext';
 
 interface HeaderProps {
   currentYear?: number;
@@ -14,7 +15,9 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = () => {
-  const { user, authReady, signingIn, syncingCloud, signInWithGoogle, signOutUser } = useFirebase();
+  const { user, authReady, signingIn, syncingCloud, isAdminUser, cloudMonths, tacticalIncidents, signInWithGoogle, signOutUser } = useFirebase();
+  const { isWriteUnlocked, openAuthModal, lockWriteAccess } = useWriteAuth();
+  const hasCloudData = cloudMonths.length > 0 || tacticalIncidents.length > 0;
 
   return (
     <header
@@ -50,18 +53,40 @@ export const Header: React.FC<HeaderProps> = () => {
       />
 
       <div className="w-[92%] 2xl:w-[94%] max-w-[1650px] mx-auto py-3.5 sm:py-4 flex flex-col md:flex-row items-center justify-between gap-2 relative z-10">
-        {/* Left spacer to keep centered title balanced on wide screens */}
-        <div className="hidden md:flex md:w-56 items-center">
+        {/* Left status indicators: Cloud Sync + Write-Access Lock */}
+        <div className="hidden md:flex md:w-64 items-center gap-1.5">
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100/90 border border-slate-200/80 text-[10px] font-bold uppercase tracking-wider text-slate-600">
-            <Cloud className={`w-3.5 h-3.5 ${user ? 'text-emerald-600' : 'text-slate-400'}`} />
+            <Cloud className={`w-3.5 h-3.5 ${user || hasCloudData ? 'text-emerald-600' : 'text-slate-400'}`} />
             <span>
               {syncingCloud
-                ? 'Sincronizando nube...'
+                ? 'Sincronizando...'
+                : isAdminUser
+                ? 'Publicado Nube'
                 : user
-                ? 'Firebase Conectado'
+                ? 'Firebase Activo'
+                : hasCloudData
+                ? 'Nube Activa'
                 : 'Modo Local'}
             </span>
           </div>
+
+          <button
+            type="button"
+            onClick={() => (isWriteUnlocked ? void lockWriteAccess() : openAuthModal())}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-bold uppercase tracking-wider transition-colors cursor-pointer ${
+              isWriteUnlocked
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+            }`}
+            title={
+              isWriteUnlocked
+                ? 'Edición desbloqueada — haz clic para volver a bloquear carga y cambios'
+                : 'Carga y modificación protegidas — haz clic para desbloquear con contraseña'
+            }
+          >
+            {isWriteUnlocked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+            <span>{isWriteUnlocked ? 'Edición' : 'Protegido'}</span>
+          </button>
         </div>
 
         {/* Centered Title with Institutional Shield and Crime Category Badges */}
@@ -104,7 +129,7 @@ export const Header: React.FC<HeaderProps> = () => {
         </div>
 
         {/* Right: Firebase Auth / Analyst Cloud Sync Control */}
-        <div className="flex md:w-56 items-center justify-end">
+        <div className="flex md:w-64 items-center justify-end gap-2">
           {!authReady ? (
             <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 font-medium px-2.5 py-1">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />

@@ -34,6 +34,7 @@ import {
   EventoDelictivoReporte
 } from '../../data/infoTerritorioData';
 import { InfoTerritorioReport } from '../../types/crime';
+import { useWriteAuth } from '../../contexts/WriteAuthContext';
 
 Chart.register(...registerables);
 
@@ -42,6 +43,7 @@ interface InfoTerritorioTabProps {
 }
 
 export const InfoTerritorioTab: React.FC<InfoTerritorioTabProps> = ({ onOpenUpload }) => {
+  const { isWriteUnlocked, requestWriteAccess } = useWriteAuth();
   const [reportData] = useState<InfoTerritorioReport>(INITIAL_INFO_TERRITORIO);
   const p5to14 = DATA_PAGINAS_5_A_14;
 
@@ -273,6 +275,10 @@ export const InfoTerritorioTab: React.FC<InfoTerritorioTabProps> = ({ onOpenUplo
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files || !e.target.files[0]) return;
+    if (!isWriteUnlocked) {
+      requestWriteAccess();
+      return;
+    }
     const file = e.target.files[0];
     setUploadLoading(true);
 
@@ -331,10 +337,10 @@ export const InfoTerritorioTab: React.FC<InfoTerritorioTabProps> = ({ onOpenUplo
 
           <div className="flex flex-row lg:flex-col items-center lg:items-end gap-2.5 shrink-0">
             <button
-              onClick={() => setIsUploadDocOpen(true)}
+              onClick={() => requestWriteAccess(() => setIsUploadDocOpen(true))}
               className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-heading font-bold shadow-md hover:shadow-lg transition-all cursor-pointer"
             >
-              <UploadCloud className="w-4 h-4" />
+              {isWriteUnlocked ? <UploadCloud className="w-4 h-4" /> : <Lock className="w-4 h-4 text-amber-300" />}
               <span>Cargar / Actualizar Archivo</span>
             </button>
             <button
