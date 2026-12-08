@@ -27,6 +27,10 @@ import {
   X,
   Lock,
   Unlock,
+  Cloud,
+  RefreshCw,
+  LogIn,
+  AlertCircle,
 } from 'lucide-react';
 import { MESES_LABEL } from '../../data/initialDb';
 import { useFirebase } from '../../contexts/FirebaseContext';
@@ -69,8 +73,15 @@ export const MapaTab: React.FC<MapaTabProps> = ({
 }) => {
   const {
     user,
+    signingIn,
+    authError,
+    clearAuthError,
     tacticalIncidents,
+    unsyncedTacticalCount,
+    syncingCloud,
+    signInWithGoogle,
     saveTacticalIncidents,
+    syncPendingTacticalToCloud,
     clearTacticalIncidents,
   } = useFirebase();
   const { isWriteUnlocked, requestWriteAccess } = useWriteAuth();
@@ -84,6 +95,11 @@ export const MapaTab: React.FC<MapaTabProps> = ({
   const [focusedIncident, setFocusedIncident] = useState<TacticalIncident | null>(null);
   const [importStatus, setImportStatus] = useState<GeospatialParseResult | null>(null);
   const [isImporting, setIsImporting] = useState<boolean>(false);
+  const [replaceOnUpload, setReplaceOnUpload] = useState<boolean>(false);
+  const [cloudFeedback, setCloudFeedback] = useState<{
+    type: 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
 
   const showProvincesLayer = layerMode !== 'excel';
   const showTacticalLayer = layerMode !== 'territorial';
@@ -225,20 +241,59 @@ export const MapaTab: React.FC<MapaTabProps> = ({
       return;
     }
     setIsImporting(true);
+    setCloudFeedback(null);
+    clearAuthError();
     try {
       const result = await parseGeospatialFiles(files);
       setImportStatus(result);
       if (result.incidents.length > 0) {
-        await saveTacticalIncidents(result.incidents, false);
+        const saveRes = await saveTacticalIncidents(result.incidents, replaceOnUpload);
         setLayerMode('excel');
         setMapEngine('google');
         setFocusedIncident(null);
+
+        if (saveRes.cloudSynced) {
+          setCloudFeedback({
+            type: 'success',
+            text: `Se guardaron y actualizaron ${saveRes.savedCloud} coordenadas en Firebase Firestore (no se borrarán al recargar ni publicar).`,
+          });
+        } else if (saveRes.needsLogin) {
+          setCloudFeedback({
+            type: 'warning',
+            text: `Se cargaron ${saveRes.savedLocal} coordenadas en tu navegador. Conecta tu cuenta Google abajo ("Guardar en Firebase") para respaldarlas en la nube permanentemente.`,
+          });
+        } else if (saveRes.error) {
+          setCloudFeedback({
+            type: 'error',
+            text: saveRes.error,
+          });
+        }
       }
     } catch (err) {
       console.error('Error importando coordenadas:', err);
+      setCloudFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo procesar o guardar el archivo seleccionado.',
+      });
     } finally {
       setIsImporting(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleManualCloudSync = async () => {
+    setCloudFeedback(null);
+    const res = await syncPendingTacticalToCloud();
+    if (res.cloudSynced && res.savedCloud > 0) {
+      setCloudFeedback({
+        type: 'success',
+        text: `¡Listo! Se respaldaron ${res.savedCloud} coordenadas pendientes en Firebase Firestore.`,
+      });
+    } else if (res.error) {
+      setCloudFeedback({
+        type: 'error',
+        text: res.error,
+      });
     }
   };
 
@@ -635,6 +690,7 @@ export const MapaTab: React.FC<MapaTabProps> = ({
                 onClick={() =>
                   requestWriteAccess(() => {
                     setFocusedIncident(null);
+                    setCloudFeedback(null);
                     void clearTacticalIncidents();
                   })
                 }
@@ -647,19 +703,139 @@ export const MapaTab: React.FC<MapaTabProps> = ({
             )}
           </div>
         </div>
-        <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-1.5">
-          {isWriteUnlocked ? (
-            <>
-              <Unlock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span className="text-emerald-800">Sesión de edición desbloqueada: puedes cargar archivos Excel/HTML y modificar marcadores.</span>
-            </>
-          ) : (
-            <>
-              <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-              <span>Carga y modificación protegidas con contraseña. Cualquier usuario puede consultar los filtros y el mapa.</span>
-            </>
-          )}
+
+        {/* Upload Mode + Cloud Persistence & Lock Bar */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
+          <div className="lg:col-span-5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
+            <div className="flex items-center gap-2">
+              {isWriteUnlocked ? (
+                <>
+                  <Unlock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span className="text-emerald-800">Edición desbloqueada</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>Carga protegida con clave</span>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-md p-0.5 text-[10px]">
+              <button
+                type="button"
+                onClick={() => setReplaceOnUpload(false)}
+                className={`px-2 py-1 rounded font-bold transition-colors cursor-pointer ${
+                  !replaceOnUpload ? 'bg-blue-700 text-white' : 'text-slate-600 hover:text-slate-900'
+                }`}
+                title="Actualiza coincidencias y conserva coordenadas ya cargadas"
+              >
+                Combinar / Actualizar
+              </button>
+              <button
+                type="button"
+                onClick={() => setReplaceOnUpload(true)}
+                className={`px-2 py-1 rounded font-bold transition-colors cursor-pointer ${
+                  replaceOnUpload ? 'bg-rose-600 text-white' : 'text-slate-600 hover:text-slate-900'
+                }`}
+                title="Reemplaza todas las coordenadas previas por el nuevo archivo"
+              >
+                Reemplazar Todo
+              </button>
+            </div>
+          </div>
+
+          <div
+            className={`lg:col-span-7 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold rounded-lg px-3 py-2 border ${
+              user && user.emailVerified
+                ? unsyncedTacticalCount > 0
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+                : 'bg-amber-50 border-amber-200 text-amber-950'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <Cloud
+                className={`w-4 h-4 shrink-0 ${
+                  user && user.emailVerified
+                    ? unsyncedTacticalCount > 0
+                      ? 'text-amber-600'
+                      : 'text-emerald-600'
+                    : 'text-amber-600'
+                }`}
+              />
+              <span>
+                {syncingCloud
+                  ? 'Guardando coordenadas en Firebase Firestore...'
+                  : user && user.emailVerified
+                    ? unsyncedTacticalCount > 0
+                      ? `${unsyncedTacticalCount} coordenadas locales pendientes de guardar en Firebase.`
+                      : `${tacticalIncidents.length} coordenadas respaldadas en Firebase Firestore (persistentes al actualizar).`
+                    : unsyncedTacticalCount > 0
+                      ? `${unsyncedTacticalCount} coordenadas solo en este navegador. Conecta Google para guardarlas en Firebase.`
+                      : 'Conecta tu cuenta Google para que tus coordenadas se guarden permanentemente en Firebase.'}
+              </span>
+            </div>
+
+            {user && user.emailVerified ? (
+              unsyncedTacticalCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleManualCloudSync()}
+                  disabled={syncingCloud}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold uppercase tracking-wider cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3 h-3 ${syncingCloud ? 'animate-spin' : ''}`} />
+                  <span>Sincronizar ahora</span>
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                onClick={() => void signInWithGoogle()}
+                disabled={signingIn}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-900 hover:bg-blue-800 text-white text-[10px] font-bold uppercase tracking-wider cursor-pointer disabled:opacity-60"
+              >
+                <LogIn className="w-3 h-3 text-amber-400" />
+                <span>{signingIn ? 'Conectando...' : 'Guardar en Firebase'}</span>
+              </button>
+            )}
+          </div>
         </div>
+
+        {(cloudFeedback || authError) && (
+          <div
+            className={`rounded-xl px-3.5 py-2.5 text-xs border flex items-start justify-between gap-3 ${
+              authError || cloudFeedback?.type === 'error'
+                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                : cloudFeedback?.type === 'warning'
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            }`}
+          >
+            <div className="flex items-start gap-2 font-medium">
+              {authError || cloudFeedback?.type === 'error' ? (
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              ) : cloudFeedback?.type === 'warning' ? (
+                <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              )}
+              <span>{authError || cloudFeedback?.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setCloudFeedback(null);
+                clearAuthError();
+              }}
+              className="p-0.5 rounded hover:bg-black/5 cursor-pointer"
+              title="Cerrar aviso"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Frameset Warning or Sheet Import Summary */}
         {importStatus && importStatus.warnings.length > 0 && (

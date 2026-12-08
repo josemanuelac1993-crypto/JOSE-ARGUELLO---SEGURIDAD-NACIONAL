@@ -15,7 +15,20 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = () => {
-  const { user, authReady, signingIn, syncingCloud, isAdminUser, cloudMonths, tacticalIncidents, signInWithGoogle, signOutUser } = useFirebase();
+  const {
+    user,
+    authReady,
+    signingIn,
+    authError,
+    clearAuthError,
+    syncingCloud,
+    isAdminUser,
+    cloudMonths,
+    tacticalIncidents,
+    unsyncedTacticalCount,
+    signInWithGoogle,
+    signOutUser,
+  } = useFirebase();
   const { isWriteUnlocked, openAuthModal, lockWriteAccess } = useWriteAuth();
   const hasCloudData = cloudMonths.length > 0 || tacticalIncidents.length > 0;
 
@@ -177,11 +190,35 @@ export const Header: React.FC<HeaderProps> = () => {
               ) : (
                 <LogIn className="w-3.5 h-3.5 text-amber-400" />
               )}
-              <span>{signingIn ? 'Conectando...' : 'Sincronizar Nube'}</span>
+              <span>
+                {signingIn
+                  ? 'Conectando...'
+                  : unsyncedTacticalCount > 0
+                    ? `Respaldar (${unsyncedTacticalCount})`
+                    : 'Sincronizar Nube'}
+              </span>
             </button>
           )}
         </div>
       </div>
+
+      {authError && (
+        <div className="bg-rose-50 border-t border-rose-200 px-4 py-2 text-xs text-rose-900 relative z-10">
+          <div className="w-[92%] 2xl:w-[94%] max-w-[1650px] mx-auto flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 font-medium">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{authError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={clearAuthError}
+              className="text-[11px] font-bold uppercase tracking-wider text-rose-700 hover:underline cursor-pointer shrink-0"
+            >
+              Cerrar
+            </button>
+          </div>
+        </div>
+      )}
     </header>
   );
 };

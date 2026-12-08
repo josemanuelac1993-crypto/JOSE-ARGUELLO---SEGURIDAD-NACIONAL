@@ -25,10 +25,12 @@ import {
   OperationType,
   handleFirestoreError,
 } from '../firebase';
-import { MonthData, TacticalIncident } from '../types/crime';
+import { MonthData, TacticalCategory, TacticalIncident } from '../types/crime';
 
 const LOCAL_TACTICAL_KEY = 'jmac_tactical_incidents_v1';
 const ROOT_ADMIN_EMAIL = 'josemanuelac1993@gmail.com';
+const FIRESTORE_BATCH_CHUNK = 350;
+const FIRESTORE_QUERY_LIMIT = 1500;
 
 interface CloudMonthEntry {
   year: number;
@@ -36,19 +38,33 @@ interface CloudMonthEntry {
   data: MonthData;
 }
 
+export interface TacticalSaveResult {
+  savedLocal: number;
+  savedCloud: number;
+  cloudSynced: boolean;
+  needsLogin: boolean;
+  error?: string;
+}
+
 interface FirebaseContextValue {
   user: User | null;
   authReady: boolean;
   signingIn: boolean;
   authError: string | null;
+  clearAuthError: () => void;
   isAdminUser: boolean;
   cloudMonths: CloudMonthEntry[];
   tacticalIncidents: TacticalIncident[];
+  unsyncedTacticalCount: number;
   syncingCloud: boolean;
   signInWithGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
   saveCrimeMonthToCloud: (year: number, monthKey: string, data: MonthData) => Promise<void>;
-  saveTacticalIncidents: (incidents: TacticalIncident[], replaceExisting?: boolean) => Promise<void>;
+  saveTacticalIncidents: (
+    incidents: TacticalIncident[],
+    replaceExisting?: boolean
+  ) => Promise<TacticalSaveResult>;
+  syncPendingTacticalToCloud: () => Promise<TacticalSaveResult>;
   clearTacticalIncidents: () => Promise<void>;
 }
 
@@ -60,14 +76,30 @@ const sanitizeId = (raw: string, fallbackPrefix = 'id'): string => {
 };
 
 const clampStr = (val: unknown, maxLen: number, fallback = ''): string => {
-  const str = typeof val === 'string' ? val.trim() : String(val ?? fallback).trim();
-  return str.slice(0, maxLen);
+  const raw = val === undefined || val === null ? '' : typeof val === 'string' ? val : String(val);
+  const trimmed = raw.trim();
+  const resolved = trimmed.length > 0 ? trimmed : fallback.trim();
+  return resolved.slice(0, maxLen);
 };
 
 const clampNum = (val: unknown, min: number, max: number, fallback: number): number => {
   const n = typeof val === 'number' && Number.isFinite(val) ? val : Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, n));
+};
+
+const normalizeCategory = (raw: unknown): TacticalCategory => {
+  if (raw === 'homicidio' || raw === 'desaparecidos' || raw === 'aprehendidos' || raw === 'armas') {
+    return raw;
+  }
+  return 'homicidio';
+};
+
+const normalizeSeverity = (raw: unknown): TacticalIncident['severity'] => {
+  if (raw === 'crítico' || raw === 'alto' || raw === 'medio' || raw === 'bajo') {
+    return raw;
+  }
+  return 'alto';
 };
 
 function mapMonthDoc(d: Record<string, any>): CloudMonthEntry | null {
@@ -102,8 +134,8 @@ function mapIncidentDoc(docId: string, d: Record<string, any>): TacticalIncident
   return {
     id: docId,
     ownerId: d.ownerId,
-    category: d.category,
-    province: d.province,
+    category: normalizeCategory(d.category),
+    province: d.province || 'Ecuador',
     canton: d.canton || '',
     sector: d.sector || '',
     date: d.date || '',
@@ -118,8 +150,23 @@ function mapIncidentDoc(docId: string, d: Record<string, any>): TacticalIncident
     weapon: d.weapon || undefined,
     mobilization: d.mobilization || undefined,
     modusOperandi: d.modusOperandi || undefined,
-    severity: d.severity || 'alto',
+    severity: normalizeSeverity(d.severity),
   };
+}
+
+function formatGoogleAuthError(err: any): string {
+  const code = String(err?.code || '');
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  if (code === 'auth/unauthorized-domain') {
+    return `El dominio "${host}" no está autorizado en Firebase Auth. Agrégalo en Firebase Console → Authentication → Settings → Authorized domains para guardar en la nube.`;
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'El navegador bloqueó la ventana emergente de Google. Habilita los popups para este sitio e intenta nuevamente.';
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Se cerró la ventana de Google Sign-In antes de completar el acceso.';
+  }
+  return err?.message || 'No se pudo iniciar sesión con Google.';
 }
 
 export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -135,6 +182,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const [publishedIncidents, setPublishedIncidents] = useState<TacticalIncident[]>([]);
   const [ownerIncidents, setOwnerIncidents] = useState<TacticalIncident[]>([]);
+  const [publishedLoaded, setPublishedLoaded] = useState(false);
+  const [ownerLoaded, setOwnerLoaded] = useState(false);
+
   const [tacticalIncidents, setTacticalIncidents] = useState<TacticalIncident[]>(() => {
     try {
       const stored = localStorage.getItem(LOCAL_TACTICAL_KEY);
@@ -150,6 +200,14 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const isAdminUser = Boolean(user && user.emailVerified && user.email === ROOT_ADMIN_EMAIL);
   const syncedLocalOnSignInRef = useRef<string | null>(null);
+  const existingIncidentMetaRef = useRef<Map<string, { createdAt: unknown; ownerId: string }>>(new Map());
+  const tacticalIncidentsRef = useRef<TacticalIncident[]>(tacticalIncidents);
+
+  useEffect(() => {
+    tacticalIncidentsRef.current = tacticalIncidents;
+  }, [tacticalIncidents]);
+
+  const unsyncedTacticalCount = tacticalIncidents.filter((inc) => !inc.ownerId).length;
 
   // Merge published + owner months cleanly
   useEffect(() => {
@@ -159,15 +217,26 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setCloudMonths(Array.from(merged.values()));
   }, [publishedMonths, ownerMonths]);
 
-  // Merge published + owner tactical incidents cleanly (preserving local offline entries if cloud is empty)
+  // Merge published + owner tactical incidents cleanly WITHOUT overwriting unsynced local uploads
   useEffect(() => {
-    const merged = new globalThis.Map<string, TacticalIncident>();
-    publishedIncidents.forEach((inc) => merged.set(inc.id, inc));
-    ownerIncidents.forEach((inc) => merged.set(inc.id, inc));
-    if (merged.size > 0) {
-      setTacticalIncidents(Array.from(merged.values()));
-    }
-  }, [publishedIncidents, ownerIncidents]);
+    if (!publishedLoaded) return;
+    if (user && !ownerLoaded) return;
+
+    setTacticalIncidents((prev) => {
+      const merged = new globalThis.Map<string, TacticalIncident>();
+      publishedIncidents.forEach((inc) => merged.set(inc.id, inc));
+      ownerIncidents.forEach((inc) => merged.set(inc.id, inc));
+
+      // Preserve any locally uploaded coordinates not yet pushed to Firestore
+      prev.forEach((inc) => {
+        if (!inc.ownerId && !merged.has(inc.id)) {
+          merged.set(inc.id, inc);
+        }
+      });
+
+      return Array.from(merged.values());
+    });
+  }, [publishedIncidents, ownerIncidents, publishedLoaded, ownerLoaded, user]);
 
   // Persist tactical incidents locally as well
   useEffect(() => {
@@ -254,7 +323,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const pubIncidentsQ = query(
       collection(db, 'tactical_incidents'),
       where('isPublished', '==', true),
-      limit(400)
+      limit(FIRESTORE_QUERY_LIMIT)
     );
 
     const unsubPubIncidents = onSnapshot(
@@ -262,12 +331,21 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       (snapshot) => {
         const items: TacticalIncident[] = [];
         snapshot.forEach((docSnap) => {
-          const mapped = mapIncidentDoc(docSnap.id, docSnap.data());
+          const raw = docSnap.data();
+          if (raw?.createdAt && raw?.ownerId) {
+            existingIncidentMetaRef.current.set(docSnap.id, {
+              createdAt: raw.createdAt,
+              ownerId: raw.ownerId,
+            });
+          }
+          const mapped = mapIncidentDoc(docSnap.id, raw);
           if (mapped) items.push(mapped);
         });
         setPublishedIncidents(items);
+        setPublishedLoaded(true);
       },
       (error) => {
+        setPublishedLoaded(true);
         try {
           handleFirestoreError(error, OperationType.LIST, 'tactical_incidents[published]');
         } catch {
@@ -287,9 +365,12 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!authReady || !user) {
       setOwnerMonths([]);
       setOwnerIncidents([]);
+      setOwnerLoaded(false);
       syncedLocalOnSignInRef.current = null;
       return;
     }
+
+    setOwnerLoaded(false);
 
     const monthsQuery = query(
       collection(db, 'crime_months'),
@@ -319,7 +400,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const incidentsQuery = query(
       collection(db, 'tactical_incidents'),
       where('ownerId', '==', user.uid),
-      limit(400)
+      limit(FIRESTORE_QUERY_LIMIT)
     );
 
     const unsubIncidents = onSnapshot(
@@ -327,12 +408,21 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       (snapshot) => {
         const items: TacticalIncident[] = [];
         snapshot.forEach((docSnap) => {
-          const mapped = mapIncidentDoc(docSnap.id, docSnap.data());
+          const raw = docSnap.data();
+          if (raw?.createdAt && raw?.ownerId) {
+            existingIncidentMetaRef.current.set(docSnap.id, {
+              createdAt: raw.createdAt,
+              ownerId: raw.ownerId,
+            });
+          }
+          const mapped = mapIncidentDoc(docSnap.id, raw);
           if (mapped) items.push(mapped);
         });
         setOwnerIncidents(items);
+        setOwnerLoaded(true);
       },
       (error) => {
+        setOwnerLoaded(true);
         try {
           handleFirestoreError(error, OperationType.LIST, 'tactical_incidents[owner]');
         } catch {
@@ -347,6 +437,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   }, [authReady, user]);
 
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
+  }, []);
+
   const signInWithGoogle = useCallback(async () => {
     setSigningIn(true);
     setAuthError(null);
@@ -354,7 +448,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       await signInWithPopup(auth, googleProvider);
     } catch (err: any) {
       console.error('Google Sign-In error:', err);
-      setAuthError(err?.message || 'No se pudo iniciar sesión con Google.');
+      setAuthError(formatGoogleAuthError(err));
     } finally {
       setSigningIn(false);
     }
@@ -402,7 +496,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         };
 
         const payload: Record<string, unknown> = {
-          ownerId: user.uid,
+          ownerId: existingSnap.exists() ? existingSnap.data().ownerId || user.uid : user.uid,
           year: clampNum(year, 2020, 2035, 2026),
           month: safeMonth,
           provincias: boundedProvincias,
@@ -460,60 +554,188 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   const saveTacticalIncidents = useCallback(
-    async (incidents: TacticalIncident[], replaceExisting = false) => {
-      // Update local state immediately so mapping works offline or before sign-in
+    async (incidents: TacticalIncident[], replaceExisting = false): Promise<TacticalSaveResult> => {
+      const validIncidents = incidents
+        .filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng))
+        .map((item, idx) => ({
+          ...item,
+          id: sanitizeId(item.id || `inc_${idx}`, 'inc'),
+          category: normalizeCategory(item.category),
+          province: clampStr(item.province, 80, 'Sin Especificar'),
+          canton: clampStr(item.canton, 100, ''),
+          sector: clampStr(item.sector, 160, ''),
+          date: clampStr(item.date, 40, ''),
+          time: item.time ? clampStr(item.time, 32, '') : undefined,
+          month: clampStr(item.month, 32, ''),
+          year: clampNum(item.year, 2020, 2035, 2026),
+          lat: clampNum(item.lat, -90, 90, -1.8312),
+          lng: clampNum(item.lng, -180, 180, -78.1834),
+          title: clampStr(item.title, 180, 'Evento Georreferenciado'),
+          detail: clampStr(item.detail, 500, 'Registro georreferenciado'),
+          motivation: item.motivation ? clampStr(item.motivation, 160, '') : undefined,
+          weapon: item.weapon ? clampStr(item.weapon, 160, '') : undefined,
+          mobilization: item.mobilization ? clampStr(item.mobilization, 160, '') : undefined,
+          modusOperandi: item.modusOperandi ? clampStr(item.modusOperandi, 160, '') : undefined,
+          severity: normalizeSeverity(item.severity),
+        }));
+
+      // Update local state immediately so mapping works even before cloud login
       setTacticalIncidents((prev) => {
-        if (replaceExisting) return incidents;
+        if (replaceExisting) return validIncidents;
         const mapById = new globalThis.Map<string, TacticalIncident>();
         prev.forEach((item) => mapById.set(item.id, item));
-        incidents.forEach((item) => mapById.set(item.id, item));
+        validIncidents.forEach((item) => mapById.set(item.id, item));
         return Array.from(mapById.values());
       });
 
-      if (!user || !user.emailVerified || incidents.length === 0) return;
+      if (validIncidents.length === 0) {
+        return { savedLocal: 0, savedCloud: 0, cloudSynced: true, needsLogin: false };
+      }
+
+      if (!user || !user.emailVerified) {
+        return {
+          savedLocal: validIncidents.length,
+          savedCloud: 0,
+          cloudSynced: false,
+          needsLogin: true,
+        };
+      }
 
       const publishFlag = user.email === ROOT_ADMIN_EMAIL;
-      setSyncingCloud(true);
       const collectionPath = 'tactical_incidents';
+      setSyncingCloud(true);
+
       try {
-        // Batch write up to 400 records per batch (safe under Firestore 500 write limit)
-        const maxToSync = incidents.slice(0, 400);
-        const batch = writeBatch(db);
-        maxToSync.forEach((item, idx) => {
+        // Fetch current owner documents from Firestore so updates preserve createdAt & ownerId
+        const existingDocsSnap = await getDocs(
+          query(
+            collection(db, collectionPath),
+            where('ownerId', '==', user.uid),
+            limit(FIRESTORE_QUERY_LIMIT)
+          )
+        );
+        const existingOwnerDocs = new Map<string, { createdAt: unknown; ownerId: string; ref: any }>();
+        existingDocsSnap.forEach((d) => {
+          const data = d.data();
+          existingOwnerDocs.set(d.id, {
+            createdAt: data.createdAt,
+            ownerId: data.ownerId || user.uid,
+            ref: d.ref,
+          });
+          if (data.createdAt && data.ownerId) {
+            existingIncidentMetaRef.current.set(d.id, {
+              createdAt: data.createdAt,
+              ownerId: data.ownerId,
+            });
+          }
+        });
+
+        const prepared = validIncidents.map((item, idx) => {
           const rawId = item.id || `${idx}`;
           const safeId = rawId.startsWith(`${user.uid}_`)
             ? sanitizeId(rawId, 'inc')
             : sanitizeId(`${user.uid}_${rawId}`, 'inc');
-          const ref = doc(db, collectionPath, safeId);
-          const payload: Record<string, unknown> = {
-            ownerId: user.uid,
-            category: item.category,
-            province: clampStr(item.province, 80, 'Ecuador'),
-            canton: clampStr(item.canton, 100, ''),
-            sector: clampStr(item.sector, 160, ''),
-            date: clampStr(item.date, 40, ''),
-            month: clampStr(item.month, 32, ''),
-            year: clampNum(item.year, 2020, 2035, 2026),
-            lat: clampNum(item.lat, -90, 90, -1.8312),
-            lng: clampNum(item.lng, -180, 180, -78.1834),
-            title: clampStr(item.title, 180, 'Incidente'),
-            detail: clampStr(item.detail, 500, ''),
-            severity: item.severity,
-            isPublished: publishFlag,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          };
-          if (item.time) payload.time = clampStr(item.time, 32);
-          if (item.motivation) payload.motivation = clampStr(item.motivation, 160);
-          if (item.weapon) payload.weapon = clampStr(item.weapon, 160);
-          if (item.mobilization) payload.mobilization = clampStr(item.mobilization, 160);
-          if (item.modusOperandi) payload.modusOperandi = clampStr(item.modusOperandi, 160);
-
-          batch.set(ref, payload);
+          return { safeId, item };
         });
-        await batch.commit();
+
+        const newIdsSet = new Set(prepared.map((p) => p.safeId));
+
+        // If replacing existing dataset, delete old Firestore docs belonging to this user not in the new batch
+        if (replaceExisting) {
+          const staleRefs = Array.from(existingOwnerDocs.entries())
+            .filter(([docId]) => !newIdsSet.has(docId))
+            .map(([, meta]) => meta.ref);
+
+          for (let i = 0; i < staleRefs.length; i += FIRESTORE_BATCH_CHUNK) {
+            const delChunk = staleRefs.slice(i, i + FIRESTORE_BATCH_CHUNK);
+            const delBatch = writeBatch(db);
+            delChunk.forEach((ref) => delBatch.delete(ref));
+            await delBatch.commit();
+          }
+        }
+
+        // Write all incidents in chunks of 350 (supports > 400 rows across 4 Excel sheets)
+        for (let i = 0; i < prepared.length; i += FIRESTORE_BATCH_CHUNK) {
+          const chunk = prepared.slice(i, i + FIRESTORE_BATCH_CHUNK);
+          const batch = writeBatch(db);
+
+          chunk.forEach(({ safeId, item }) => {
+            const ref = doc(db, collectionPath, safeId);
+            const existingMeta =
+              existingOwnerDocs.get(safeId) || existingIncidentMetaRef.current.get(safeId);
+
+            const isExisting = Boolean(existingMeta?.createdAt);
+            const payload: Record<string, unknown> = {
+              ownerId: isExisting ? existingMeta!.ownerId : user.uid,
+              category: item.category,
+              province: item.province,
+              canton: item.canton,
+              sector: item.sector,
+              date: item.date,
+              month: item.month,
+              year: item.year,
+              lat: item.lat,
+              lng: item.lng,
+              title: item.title,
+              detail: item.detail,
+              severity: item.severity,
+              isPublished: publishFlag,
+              createdAt: isExisting ? existingMeta!.createdAt : serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+            if (item.time) payload.time = item.time;
+            if (item.motivation) payload.motivation = item.motivation;
+            if (item.weapon) payload.weapon = item.weapon;
+            if (item.mobilization) payload.mobilization = item.mobilization;
+            if (item.modusOperandi) payload.modusOperandi = item.modusOperandi;
+
+            batch.set(ref, payload);
+          });
+
+          await batch.commit();
+        }
+
+        // Mark synced items locally with canonical IDs and ownerId immediately
+        const syncedItems: TacticalIncident[] = prepared.map(({ safeId, item }) => ({
+          ...item,
+          id: safeId,
+          ownerId: existingOwnerDocs.get(safeId)?.ownerId || user.uid,
+        }));
+
+        setTacticalIncidents((prev) => {
+          if (replaceExisting) return syncedItems;
+          const mapById = new globalThis.Map<string, TacticalIncident>();
+          const oldUnsyncedToCanonical = new Set(validIncidents.map((v) => v.id));
+          prev.forEach((p) => {
+            if (!oldUnsyncedToCanonical.has(p.id)) {
+              mapById.set(p.id, p);
+            }
+          });
+          syncedItems.forEach((s) => mapById.set(s.id, s));
+          return Array.from(mapById.values());
+        });
+
+        return {
+          savedLocal: validIncidents.length,
+          savedCloud: prepared.length,
+          cloudSynced: true,
+          needsLogin: false,
+        };
       } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, collectionPath);
+        try {
+          handleFirestoreError(error, OperationType.WRITE, collectionPath);
+        } catch (wrappedErr: any) {
+          const rawMsg = error instanceof Error ? error.message : String(error);
+          return {
+            savedLocal: validIncidents.length,
+            savedCloud: 0,
+            cloudSynced: false,
+            needsLogin: false,
+            error: rawMsg.includes('Missing or insufficient permissions')
+              ? 'Firebase rechazó el guardado por permisos insuficientes. Verifica que tu sesión de Google esté verificada.'
+              : wrappedErr?.message || rawMsg,
+          };
+        }
       } finally {
         setSyncingCloud(false);
       }
@@ -521,17 +743,30 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [user]
   );
 
-  // If the analyst uploaded local tactical coordinates before signing in, automatically push them to Firestore on sign-in
+  const syncPendingTacticalToCloud = useCallback(async (): Promise<TacticalSaveResult> => {
+    const unsynced = tacticalIncidentsRef.current.filter((inc) => !inc.ownerId);
+    if (unsynced.length === 0) {
+      return {
+        savedLocal: 0,
+        savedCloud: 0,
+        cloudSynced: true,
+        needsLogin: !user || !user.emailVerified,
+      };
+    }
+    return saveTacticalIncidents(unsynced, false);
+  }, [saveTacticalIncidents, user]);
+
+  // Automatically push locally uploaded tactical coordinates to Firestore once user signs in & owner snapshot settles
   useEffect(() => {
-    if (!authReady || !user || !user.emailVerified) return;
+    if (!authReady || !user || !user.emailVerified || !ownerLoaded) return;
     if (syncedLocalOnSignInRef.current === user.uid) return;
     syncedLocalOnSignInRef.current = user.uid;
 
-    const unsyncedLocal = tacticalIncidents.filter((inc) => !inc.ownerId);
+    const unsyncedLocal = tacticalIncidentsRef.current.filter((inc) => !inc.ownerId);
     if (unsyncedLocal.length > 0) {
-      void saveTacticalIncidents(unsyncedLocal, false).catch(() => {});
+      void saveTacticalIncidents(unsyncedLocal, false);
     }
-  }, [authReady, user, tacticalIncidents, saveTacticalIncidents]);
+  }, [authReady, user, ownerLoaded, saveTacticalIncidents]);
 
   const clearTacticalIncidents = useCallback(async () => {
     setTacticalIncidents([]);
@@ -545,13 +780,16 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const q = query(
         collection(db, 'tactical_incidents'),
         where('ownerId', '==', user.uid),
-        limit(400)
+        limit(FIRESTORE_QUERY_LIMIT)
       );
       const snap = await getDocs(q);
       if (!snap.empty) {
-        const batch = writeBatch(db);
-        snap.docs.forEach((d) => batch.delete(d.ref));
-        await batch.commit();
+        for (let i = 0; i < snap.docs.length; i += FIRESTORE_BATCH_CHUNK) {
+          const chunk = snap.docs.slice(i, i + FIRESTORE_BATCH_CHUNK);
+          const batch = writeBatch(db);
+          chunk.forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+        }
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, 'tactical_incidents');
@@ -567,14 +805,17 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         authReady,
         signingIn,
         authError,
+        clearAuthError,
         isAdminUser,
         cloudMonths,
         tacticalIncidents,
+        unsyncedTacticalCount,
         syncingCloud,
         signInWithGoogle,
         signOutUser,
         saveCrimeMonthToCloud,
         saveTacticalIncidents,
+        syncPendingTacticalToCloud,
         clearTacticalIncidents,
       }}
     >

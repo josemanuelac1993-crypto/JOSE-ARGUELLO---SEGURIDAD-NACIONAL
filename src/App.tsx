@@ -487,13 +487,16 @@ function AppContent() {
     if (user) {
       void saveCrimeMonthToCloud(year, monthKey, newMonthData).catch((err) => {
         console.error('Error sincronizando mes con Firestore:', err);
+        setToastMessage(
+          `Mes guardado localmente, pero falló la sincronización en Firebase: ${err instanceof Error ? err.message : 'verifica tu sesión'}`
+        );
       });
     }
 
     setToastMessage(
       user
         ? `¡Mes ${MESES_LABEL[monthKey] || monthKey} ${year} guardado y sincronizado en Firebase!`
-        : `¡Mes ${MESES_LABEL[monthKey] || monthKey} ${year} ingresado y ordenado con éxito!`
+        : `¡Mes ${MESES_LABEL[monthKey] || monthKey} ${year} guardado localmente (conecta Google para respaldar en Firebase)!`
     );
     setTimeout(() => setToastMessage(null), 5000);
   };
